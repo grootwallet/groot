@@ -96,6 +96,7 @@ fn measure_core_matched_block_recovery() -> Result<(), &'static str> {
         assert!(attempt < 199, "owned Core filter index failed to catch up");
         std::thread::sleep(Duration::from_millis(50));
     }
+    assert!(!has_completed_sync(&db).unwrap());
     let before_peak = peak_process_rss_bytes();
     let started = Instant::now();
     let cancel = AtomicBool::new(false);
@@ -109,6 +110,12 @@ fn measure_core_matched_block_recovery() -> Result<(), &'static str> {
         &cancel,
     )
     .unwrap();
+    // The real recovery caller records the verified chain observation while
+    // building its completion snapshot, inside the same SQLite transaction.
+    // A successful rescan helper alone deliberately does not mark it synced.
+    let completed = db.transaction().unwrap();
+    snapshot_from(&wallet, &completed, Some(now().to_string()), false, None).unwrap();
+    completed.commit().unwrap();
     finish_recovery_scan_record(&db, "memory-probe", "completed").unwrap();
     let elapsed = started.elapsed();
     let after_peak = peak_process_rss_bytes();
@@ -120,6 +127,7 @@ fn measure_core_matched_block_recovery() -> Result<(), &'static str> {
     drop(db);
     let mut reopened = Connection::open(&path).unwrap();
     let recovered = load_wallet(&mut reopened).unwrap();
+    assert!(has_completed_sync(&reopened).unwrap());
     assert_eq!(recovered.transactions().count(), rows);
     assert_eq!(recovered.latest_checkpoint().height(), rows as u32);
     assert_eq!(recovered.balance(), expected_balance);
@@ -132,7 +140,7 @@ fn measure_core_matched_block_recovery() -> Result<(), &'static str> {
         "peakProcessRssAfterBytes": after_peak,
         "peakHighWaterIncreaseBytes": after_peak.zip(before_peak).map(|(after,before)| after.saturating_sub(before)),
         "reopenedStateMatches": true, "result": "ok",
-        "limits": "one fresh-process resource observation of small real Regtest coinbase blocks, not maximum-sized blocks, worst history, repeated latency or IPC; RSS is process-lifetime high-water"
+        "limits": "one fresh-process rescan plus transactional recovery-completion snapshot using small real Regtest coinbase blocks, not maximum-sized blocks, worst history, repeated latency or IPC; RSS is process-lifetime high-water"
     }));
     Ok(())
 }
