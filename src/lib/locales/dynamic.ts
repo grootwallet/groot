@@ -4,6 +4,16 @@ import type { CatalogSection } from './types';
 // These keys are intentionally explicit so uncommon recovery/error paths cannot
 // silently fall back to English in a non-English session.
 export const dynamicCopy = {
+  'Tor node connections are no longer supported. Your saved settings are unchanged. Reconnect to Bitcoin Core in Settings.':
+    {
+      fr: 'Les connexions Tor ne sont plus prises en charge. Vos réglages enregistrés sont conservés. Reconnectez-vous à Bitcoin Core dans les réglages.',
+      es: 'Las conexiones Tor ya no son compatibles. Tus ajustes guardados se conservan. Vuelve a conectarte a Bitcoin Core en Ajustes.'
+    },
+  'P2P compact-filter sync is no longer supported. Your saved settings are unchanged. Choose Bitcoin Core activity sync in Settings.':
+    {
+      fr: 'La synchronisation P2P par filtres compacts n’est plus prise en charge. Vos réglages enregistrés sont conservés. Choisissez la synchronisation Bitcoin Core dans les réglages.',
+      es: 'La sincronización P2P por filtros compactos ya no es compatible. Tus ajustes guardados se conservan. Elige la sincronización Bitcoin Core en Ajustes.'
+    },
   'Import this wallet policy on Coldcard first. Save the file from Policy → Coldcard → Review setup, then retry.':
     {
       fr: 'Importez d’abord cette politique dans Coldcard. Enregistrez le fichier depuis Politique → Coldcard → Configuration, puis réessayez.',
@@ -989,10 +999,6 @@ export const dynamicCopy = {
   'Recovery status is paused until the chain is current.': {
     fr: 'L’état de récupération est suspendu jusqu’à ce que la chaîne soit à jour.',
     es: 'El estado de recuperación está en pausa hasta que la cadena esté actualizada.'
-  },
-  'Backup-key access becomes available separately for each coin. Your normal keys keep working.': {
-    fr: 'L’accès par clé de secours devient disponible séparément pour chaque pièce. Vos clés normales continuent de fonctionner.',
-    es: 'El acceso con la clave de respaldo se habilita por separado para cada moneda. Tus claves normales siguen funcionando.'
   },
   'Labels and existing public links': {
     fr: 'Libellés et liens publics existants',

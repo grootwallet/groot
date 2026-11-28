@@ -1,9 +1,71 @@
 use super::*;
+use crate::recovery::{
+    CONTINUITY_ASSISTANCE_BLOCKS, CONTINUITY_ESTATE_BLOCKS, PARTNER_SOLO_BLOCKS,
+};
 use std::{hint::black_box, io::Write, time::Instant};
 
 const DEFAULT_ADDRESS_ROWS: usize = 10_000;
 const DEFAULT_SIGNERS: usize = 5_000;
 const MAX_BENCHMARK_ROWS: usize = 100_000;
+const MAX_HISTORY_BENCHMARK_ROWS: usize = 10_000;
+const MEASUREMENT_WARMUPS: usize = 5;
+const MEASUREMENT_SAMPLES: usize = 100;
+
+#[derive(Default)]
+struct NativeMeasurements(BTreeMap<&'static str, Vec<u128>>);
+
+impl NativeMeasurements {
+    fn record(&mut self, operation: &'static str, sample: usize, elapsed: Duration) {
+        if sample >= MEASUREMENT_WARMUPS {
+            self.0
+                .entry(operation)
+                .or_default()
+                .push(elapsed.as_nanos());
+        }
+    }
+
+    fn report(self, fixture: &str, details: serde_json::Value) {
+        for (operation, mut values) in self.0 {
+            assert_eq!(values.len(), MEASUREMENT_SAMPLES);
+            values.sort_unstable();
+            Self::report_resource(serde_json::json!({
+                "kind": "synthetic-native-core", "fixture": fixture, "operation": operation,
+                "sourceCommit": std::env::var("GROOT_MEASUREMENT_COMMIT").ok(),
+                "workingNativeSourceSha256": std::env::var("GROOT_MEASUREMENT_SOURCE_SHA256").ok(),
+                "warmups": MEASUREMENT_WARMUPS, "samples": values.len(), "unit": "ns",
+                "min": values[0], "median": values[49], "p95": values[94], "max": values[99],
+                "sortedSamplesNs": values,
+                "peakProcessRssBytes": peak_process_rss_bytes(), "details": details,
+                "result": "ok", "includesIpcOrPhysicalDevice": false
+            }));
+        }
+    }
+
+    // Nested probes share this cfg(test) output owner. Production sources
+    // receive no logging exception or new output sink.
+    fn report_resource(observation: serde_json::Value) {
+        println!("{observation}");
+    }
+}
+
+fn peak_process_rss_bytes() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage writes one correctly sized, initialized rusage. It
+        // reads no wallet data; ru_maxrss is the process-lifetime peak, not a
+        // current allocation or the memory used by one operation.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let bytes = u64::try_from(unsafe { usage.assume_init() }.ru_maxrss).ok()?;
+        bytes.checked_mul(if cfg!(target_os = "macos") { 1 } else { 1024 })
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
 
 thread_local! {
     static SNAPSHOT_STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -21,12 +83,16 @@ unsafe extern "C" fn count_snapshot_statement(
 
 #[test]
 #[ignore = "synthetic snapshot benchmark; run alone with --ignored --nocapture"]
-fn snapshot_history_benchmark() {
+fn snapshot_history_benchmark() -> Result<(), &'static str> {
+    if cfg!(debug_assertions) {
+        return Err("Use the production profile for timing");
+    }
     snapshot_history_fixture(
-        benchmark_size("GROOT_BENCH_TRANSACTIONS", 100).min(1_000),
-        4,
+        benchmark_size("GROOT_BENCH_TRANSACTIONS", 100).min(MAX_HISTORY_BENCHMARK_ROWS),
+        MEASUREMENT_WARMUPS + MEASUREMENT_SAMPLES,
         true,
     );
+    Ok(())
 }
 
 #[test]
@@ -34,6 +100,163 @@ fn independent_receive_snapshots_keep_a_linear_statement_budget() {
     for rows in [10, 100] {
         snapshot_history_fixture(rows, 2, false);
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyCoinProjectionFixture {
+    coin_index: usize,
+    policy_path_statuses: Vec<PolicyPathCoinStatusDto>,
+    policy_renewal_recommendation: Option<PolicyRenewalRecommendationDto>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyProjectionFixture {
+    policy_paths: Vec<PolicyPathDefinitionDto>,
+    coins: Vec<PolicyCoinProjectionFixture>,
+}
+
+fn performance_policy_path(
+    index: usize,
+    code: &str,
+    name: &str,
+    required: usize,
+    signer_count: usize,
+    available_after_blocks: u32,
+) -> PolicyPathDefinitionDto {
+    let signers = (0..signer_count)
+        .map(|signer_index| PolicyPathSignerDto {
+            label: format!("Signer {}", signer_index + 1),
+            fingerprint: format!("{:08x}", index * 16 + signer_index),
+            role: code.to_owned(),
+        })
+        .collect::<Vec<_>>();
+    PolicyPathDefinitionDto {
+        index,
+        code: code.to_owned(),
+        name: name.to_owned(),
+        required,
+        eligible_signer_fingerprints: signers
+            .iter()
+            .map(|signer| signer.fingerprint.clone())
+            .collect(),
+        signer_groups: vec![PolicySignerGroupDto {
+            code: format!("{code}_signers"),
+            label: "Eligible signers".to_owned(),
+            required,
+            signers,
+        }],
+        available_after_blocks,
+    }
+}
+
+#[test]
+fn continuity_policy_projection_for_1_000_coins_is_bounded_and_database_free() {
+    use bdk_wallet::rusqlite::ffi;
+
+    const COINS: usize = 1_000;
+    const MAX_SERIALIZED_BYTES: usize = 1_500_000;
+    let policy_paths = vec![
+        performance_policy_path(0, "partner_owner", "Owner: 2 of 3", 2, 3, 0),
+        performance_policy_path(
+            1,
+            "partner_assistance",
+            "Both partner signers",
+            2,
+            2,
+            CONTINUITY_ASSISTANCE_BLOCKS,
+        ),
+        performance_policy_path(
+            2,
+            "partner_solo",
+            "Either partner signer",
+            1,
+            2,
+            PARTNER_SOLO_BLOCKS,
+        ),
+        performance_policy_path(
+            3,
+            "partner_estate",
+            "Estate guardians: 2 of 3",
+            2,
+            3,
+            CONTINUITY_ESTATE_BLOCKS,
+        ),
+    ];
+    let db = Connection::open_in_memory().unwrap();
+    // The projection helpers accept only in-memory values. SQLite tracing makes a
+    // future accidental query in this bounded pass visible without timing it.
+    unsafe {
+        assert_eq!(
+            ffi::sqlite3_trace_v2(
+                db.handle(),
+                ffi::SQLITE_TRACE_STMT,
+                Some(count_snapshot_statement),
+                std::ptr::null_mut()
+            ),
+            ffi::SQLITE_OK
+        );
+    }
+    SNAPSHOT_STATEMENTS.with(|count| count.set(0));
+    let mut status_calculations = 0;
+    let coins = (0..COINS)
+        .map(|coin_index| {
+            let confirmations = match coin_index % 5 {
+                0 => 0,
+                1 => CONTINUITY_ASSISTANCE_BLOCKS - 1,
+                2 => CONTINUITY_RENEWAL_BLOCKS,
+                3 => PARTNER_SOLO_BLOCKS,
+                _ => CONTINUITY_ESTATE_BLOCKS,
+            };
+            let statuses = policy_paths
+                .iter()
+                .map(|path| {
+                    status_calculations += 1;
+                    policy_path_coin_status(
+                        path,
+                        confirmations,
+                        100_000,
+                        coin_index % 17 != 0,
+                        coin_index % 29 == 0,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            PolicyCoinProjectionFixture {
+                coin_index,
+                policy_path_statuses: statuses,
+                policy_renewal_recommendation: policy_renewal_recommendation(
+                    "partner_continuity_v1",
+                    confirmations,
+                    100_000,
+                )
+                .unwrap(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let statements = SNAPSHOT_STATEMENTS.with(std::cell::Cell::get);
+    unsafe {
+        ffi::sqlite3_trace_v2(db.handle(), 0, None, std::ptr::null_mut());
+    }
+
+    assert_eq!(coins.len(), COINS);
+    assert_eq!(status_calculations, COINS * policy_paths.len());
+    assert_eq!(statements, 0, "policy projection must remain database-free");
+    let bytes = serde_json::to_vec(&PolicyProjectionFixture {
+        policy_paths,
+        coins,
+    })
+    .unwrap()
+    .len();
+    assert!(
+        bytes <= MAX_SERIALIZED_BYTES,
+        "1,000-coin policy projection grew to {bytes} bytes"
+    );
+    let _ = writeln!(
+        std::io::stderr(),
+        "continuity_policy_projection coins={COINS} paths=4 status_calculations={status_calculations} sql_statements={statements} serialized_bytes={bytes}"
+    );
 }
 
 fn snapshot_history_fixture(rows: usize, samples: usize, report: bool) {
@@ -81,18 +304,21 @@ fn snapshot_history_fixture(rows: usize, samples: usize, report: bool) {
         assert_eq!(
             ffi::sqlite3_trace_v2(
                 db.handle(),
-                ffi::SQLITE_TRACE_STMT as u32,
+                ffi::SQLITE_TRACE_STMT,
                 Some(count_snapshot_statement),
                 std::ptr::null_mut()
             ),
             ffi::SQLITE_OK
         );
     }
+    let mut measurements = NativeMeasurements::default();
+    let mut latest_sizes = serde_json::Value::Null;
     for sample in 0..samples {
         SNAPSHOT_STATEMENTS.with(|count| count.set(0));
         let started = Instant::now();
         let snapshot = black_box(snapshot_from(&wallet, &db, None, false, None).unwrap());
         let elapsed = started.elapsed();
+        measurements.record("full_snapshot", sample, elapsed);
         let statements = SNAPSHOT_STATEMENTS.with(std::cell::Cell::get);
         assert_eq!(snapshot.transactions.len(), rows);
         assert_eq!(snapshot.utxos.len(), rows);
@@ -101,9 +327,23 @@ fn snapshot_history_fixture(rows: usize, samples: usize, report: bool) {
             statements <= 20 * rows as u64 + 10,
             "independent receives exceeded linear SQL budget: {statements} for {rows}"
         );
-        let full_bytes = serde_json::to_vec(&snapshot).unwrap().len();
+        let serialization_started = Instant::now();
+        let full_bytes = black_box(serde_json::to_vec(&snapshot).unwrap()).len();
+        measurements.record(
+            "full_snapshot_serialization",
+            sample,
+            serialization_started.elapsed(),
+        );
+        let projection_started = Instant::now();
         let overview = activity::overview_from_snapshot(snapshot).unwrap();
-        let overview_bytes = serde_json::to_vec(&overview).unwrap().len();
+        measurements.record("overview_projection", sample, projection_started.elapsed());
+        let serialization_started = Instant::now();
+        let overview_bytes = black_box(serde_json::to_vec(&overview).unwrap()).len();
+        measurements.record(
+            "overview_serialization",
+            sample,
+            serialization_started.elapsed(),
+        );
         let request = serde_json::from_value(serde_json::json!({
             "walletId": Uuid::nil(), "filter": "all", "query": "", "sort": "newest", "limit": 50, "cursor": null,
         })).unwrap();
@@ -112,9 +352,16 @@ fn snapshot_history_fixture(rows: usize, samples: usize, report: bool) {
         let page =
             activity::activity_from_wallet(&wallet, &db, &request, Uuid::nil(), true).unwrap();
         let activity_elapsed = activity_started.elapsed();
+        measurements.record("history_first_page", sample, activity_elapsed);
         let activity_statements = SNAPSHOT_STATEMENTS.with(std::cell::Cell::get);
         let page_json = serde_json::to_value(&page).unwrap();
-        let page_bytes = serde_json::to_vec(&page).unwrap().len();
+        let serialization_started = Instant::now();
+        let page_bytes = black_box(serde_json::to_vec(&page).unwrap()).len();
+        measurements.record(
+            "history_page_serialization",
+            sample,
+            serialization_started.elapsed(),
+        );
         assert_eq!(
             page_json["transactions"].as_array().unwrap().len(),
             rows.min(50)
@@ -124,16 +371,57 @@ fn snapshot_history_fixture(rows: usize, samples: usize, report: bool) {
             activity_statements <= 13 * rows as u64 + 10,
             "independent receive page exceeded SQL budget: {activity_statements} for {rows}"
         );
+        latest_sizes = serde_json::json!({"rows": rows, "snapshotStatements": statements,
+            "pageStatements": activity_statements, "fullBytes": full_bytes,
+            "overviewBytes": overview_bytes, "pageBytes": page_bytes,
+            "memoryScope": "process-lifetime peak including fixture construction; run each size in its own process"});
         if report {
-            let _ = writeln!(std::io::stderr(),
-            "snapshot_history rows={rows} sample={sample} elapsed_us={} statements={statements}",
-            elapsed.as_micros());
-            let _ = writeln!(std::io::stderr(), "history_page rows={rows} sample={sample} elapsed_us={} statements={activity_statements} full_bytes={full_bytes} overview_bytes={overview_bytes} page_bytes={page_bytes}", activity_elapsed.as_micros());
+            for (operation, filter, query, sort, expected_rows) in [
+                (
+                    "history_received_oldest",
+                    "received",
+                    "",
+                    "oldest",
+                    rows.min(50),
+                ),
+                (
+                    "history_nonmatching_search",
+                    "all",
+                    "absent synthetic search label",
+                    "newest",
+                    0,
+                ),
+                ("history_empty_sent_filter", "sent", "", "newest", 0),
+            ] {
+                let request = serde_json::from_value(serde_json::json!({
+                    "walletId": Uuid::nil(), "filter": filter, "query": query,
+                    "sort": sort, "limit": 50, "cursor": null,
+                }))
+                .unwrap();
+                SNAPSHOT_STATEMENTS.with(|count| count.set(0));
+                let started = Instant::now();
+                let page = black_box(
+                    activity::activity_from_wallet(&wallet, &db, &request, Uuid::nil(), true)
+                        .unwrap(),
+                );
+                measurements.record(operation, sample, started.elapsed());
+                assert_eq!(
+                    serde_json::to_value(page).unwrap()["transactions"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    expected_rows
+                );
+                assert!(SNAPSHOT_STATEMENTS.with(std::cell::Cell::get) <= 13 * rows as u64 + 10);
+            }
         }
     }
     // SAFETY: the same live connection is exclusively owned by this test.
     unsafe {
         ffi::sqlite3_trace_v2(db.handle(), 0, None, std::ptr::null_mut());
+    }
+    if report {
+        measurements.report("independent-receives", latest_sizes);
     }
 }
 
@@ -228,3 +516,96 @@ fn latest_signer_evidence_query_benchmark() {
         elapsed.as_nanos() / signers as u128
     );
 }
+
+#[test]
+#[ignore = "opt-in production-profile queue and durable registry measurements"]
+fn measure_operation_lock_and_registry_save() -> Result<(), &'static str> {
+    assert_eq!(std::env::var("GROOT_MEASURE_NATIVE").as_deref(), Ok("1"));
+    if cfg!(debug_assertions) {
+        return Err("Use cargo test --release");
+    }
+    let directory = std::env::temp_dir().join(format!("groot-measure-registry-{}", Uuid::new_v4()));
+    fs::create_dir_all(&directory).unwrap();
+    let state = AppState::default();
+    let registry = WalletRegistry::default();
+    let mut lock_ns = Vec::new();
+    let mut save_us = Vec::new();
+    for sample in 0..105 {
+        let started = Instant::now();
+        let guard = operation_guard(&state).unwrap();
+        let acquired = started.elapsed().as_nanos();
+        let started = Instant::now();
+        registry::save_atomic(&directory.join("registry.json"), &registry).unwrap();
+        let saved = started.elapsed().as_micros();
+        drop(guard);
+        if sample >= 5 {
+            lock_ns.push(acquired);
+            save_us.push(saved);
+        }
+    }
+    assert_eq!(
+        registry::load(&directory.join("registry.json")).unwrap(),
+        registry
+    );
+    fs::remove_dir_all(directory).unwrap();
+    for (operation, unit, mut values) in [
+        ("uncontended_operation_lock", "ns", lock_ns),
+        ("empty_registry_atomic_save", "us", save_us),
+    ] {
+        values.sort_unstable();
+        println!(
+            "{}",
+            serde_json::json!({"kind":"synthetic-native-core", "operation":operation, "unit":unit,
+            "warmups":5, "samples":100, "min":values[0], "median":values[49], "p95":values[94], "max":values[99], "result":"ok"})
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "opt-in production-profile contention measurement; run alone"]
+fn measure_contended_operation_lock() -> Result<(), &'static str> {
+    assert_eq!(std::env::var("GROOT_MEASURE_NATIVE").as_deref(), Ok("1"));
+    if cfg!(debug_assertions) {
+        return Err("Use cargo test --release");
+    }
+    let state = AppState::default();
+    let mut measurements = NativeMeasurements::default();
+    for sample in 0..MEASUREMENT_WARMUPS + MEASUREMENT_SAMPLES {
+        let owner = operation_guard(&state).unwrap();
+        let released = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (ready, waiting) = std::sync::mpsc::channel();
+            let state_ref = &state;
+            let released_ref = &released;
+            let worker = scope.spawn(move || {
+                let started = Instant::now();
+                ready.send(()).unwrap();
+                let _guard = operation_guard(state_ref).unwrap();
+                assert!(released_ref.load(Ordering::Acquire));
+                started.elapsed()
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Deliberate synthetic contention, not an estimate of a typical
+            // wallet operation. Includes scheduling and mutex wake-up time.
+            std::thread::sleep(Duration::from_millis(2));
+            released.store(true, Ordering::Release);
+            drop(owner);
+            measurements.record(
+                "operation_guard_with_2ms_owner",
+                sample,
+                worker.join().unwrap(),
+            );
+        });
+    }
+    measurements.report("controlled-contention", serde_json::json!({
+        "ownerDelayMs": 2, "waiters": 1, "scope": "native guard only; no command admission, IPC or UI"
+    }));
+    Ok(())
+}
+
+#[path = "performance_tests/proposal_phases.rs"]
+mod proposal_phases;
+
+#[path = "performance_tests/core_recovery.rs"]
+mod core_recovery;

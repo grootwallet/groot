@@ -1,5 +1,7 @@
 # Compact-filter deferred work
 
+**Historical work record:** ADR 0124 retires the Kyoto P2P backend from the desktop candidate. The unchecked items below remain deferred research, not an active supported option or a requirement to enable Mainnet. Core basic-filter index/scanblocks support remains active. Legacy Kyoto settings are preserved for explicit reconnect; they are never silently converted. The preserved mobile/integrated source retains the original implementation history.
+
 This is the canonical remaining-work checklist for Issue #7 after the deterministic Regtest certification on `codex/compact-filter-adversarial-certification`. Merging that branch makes the implemented test-network foundation available; it does **not** by itself close Issue #7 or authorize mainnet.
 
 ## Implemented foundation

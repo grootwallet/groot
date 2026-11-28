@@ -1,6 +1,29 @@
 import type { CatalogSection } from './types';
 
 export const settingsCopy = {
+  'Saved sync source is no longer supported': {
+    fr: 'La source de synchronisation enregistrée n’est plus prise en charge',
+    es: 'La fuente de sincronización guardada ya no es compatible'
+  },
+  'Saved Tor connection is no longer supported': {
+    fr: 'La connexion Tor enregistrée n’est plus prise en charge',
+    es: 'La conexión Tor guardada ya no es compatible'
+  },
+  'P2P compact-filter sync has been removed. Your saved settings are unchanged. Choose Bitcoin Core to change this wallet’s activity sync.':
+    {
+      fr: 'La synchronisation P2P par filtres compacts a été supprimée. Vos réglages enregistrés sont conservés. Choisissez Bitcoin Core pour modifier la synchronisation de ce portefeuille.',
+      es: 'Se ha eliminado la sincronización P2P por filtros compactos. Tus ajustes guardados se conservan. Elige Bitcoin Core para cambiar la sincronización de esta cartera.'
+    },
+  'Your saved connection is unchanged. Choose a Bitcoin Core connection above to reconnect.': {
+    fr: 'Votre connexion enregistrée est conservée. Choisissez une connexion Bitcoin Core ci-dessus pour vous reconnecter.',
+    es: 'Tu conexión guardada se conserva. Elige una conexión Bitcoin Core arriba para volver a conectarte.'
+  },
+  'Credentials in URLs are rejected. Remote Bitcoin Core requires HTTPS.': {
+    fr: 'Les identifiants dans les URL sont refusés. Bitcoin Core distant nécessite HTTPS.',
+    es: 'Se rechazan las credenciales en las URL. Bitcoin Core remoto requiere HTTPS.'
+  },
+  'Saved SOCKS5 proxy': { fr: 'Proxy SOCKS5 enregistré', es: 'Proxy SOCKS5 guardado' },
+  'Use Bitcoin Core': { fr: 'Utiliser Bitcoin Core', es: 'Usar Bitcoin Core' },
   'Choose where this wallet gets transaction activity.': {
     fr: 'Choisissez la source de l’activité de ce portefeuille.',
     es: 'Elige de dónde obtiene actividad esta cartera.'

@@ -1,5 +1,7 @@
 # ADR 0031: Optional private networking and Payjoin V2 gates
 
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
+
 ## Status
 
 Accepted for the compact-filter backend and Payjoin V2 protocol foundation. Payjoin transport, sender/receiver sessions, and production claims remain gated.

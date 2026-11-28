@@ -1035,6 +1035,12 @@ export class TauriWalletAdapter implements WalletPort {
       'coordination_pending_mobile_pairings'
     );
   }
+  revealPendingMobilePairingBackup(sessionId: string, credential: string) {
+    return command<import('./contracts').PendingMobileBackupOutcome>(
+      'coordination_mobile_pending_backup',
+      { sessionId, credential }
+    );
+  }
   resumePairingOnMobile(sessionId: string, credential: string) {
     return command<import('./contracts').PairingResponse>('coordination_mobile_resume', {
       sessionId,

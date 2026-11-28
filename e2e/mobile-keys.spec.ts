@@ -30,19 +30,27 @@ for (const theme of ['light', 'dark']) {
     await page.getByRole('button', { name: 'Add wallet', exact: true }).click();
     const join = page.getByRole('link', { name: /Connect desktop app/ });
     if (info.project.name === 'mobile') {
-      await expect(join).toBeVisible();
+      await expect(join).toHaveCount(0);
       await expect(page.getByRole('link', { name: /Restore phone signer/ })).toBeVisible();
       await expect(page.getByRole('link', { name: /Watch desktop wallet/ })).toBeVisible();
     } else await expect(join).toHaveCount(0);
     await capture('wallet-choices');
 
     for (const [route, heading] of [
-      ['/mobile/pair', 'Join a shared wallet'],
+      ['/mobile/pair', 'Finish existing pairing'],
       ['/mobile/recover', 'Restore a shared wallet'],
       ['/mobile/watch', 'Import a desktop hardware wallet']
     ]) {
       await page.goto(route);
       await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      if (route === '/mobile/pair') {
+        await expect(page.getByText('Phone pairing paused', { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Allow camera', exact: true })).toHaveCount(
+          0
+        );
+        await capture('pairing-paused');
+        continue;
+      }
       await page.getByRole('button', { name: 'Allow camera', exact: true }).click();
       await expect(page.getByText(/Camera access was denied/)).toBeVisible();
       await page.getByRole('button', { name: 'Try camera again', exact: true }).click();

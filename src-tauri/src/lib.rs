@@ -6,10 +6,10 @@ use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKin
 mod auth;
 pub mod bsms;
 mod build_network;
-mod compact_filters;
 pub mod coordination;
 pub mod coordination_transport;
 mod direct_rpc;
+mod durable_file;
 pub mod external_signer;
 mod hardware;
 mod label_provenance;
@@ -27,7 +27,6 @@ pub mod registry;
 mod release_policy;
 mod secure_store;
 mod session;
-mod tor_rpc;
 mod updates;
 pub mod ur_transport;
 mod wallet;
@@ -243,11 +242,11 @@ pub fn run() {
             wallet::profile_commands::wallet_sync_source,
             wallet::profile_commands::wallet_sync_source_save,
             payjoin_support::payment_request_inspect,
-            wallet::profile_commands::recovery_scan_settings,
-            wallet::profile_commands::recovery_scan_settings_save,
-            wallet::profile_commands::recovery_scan_status,
-            wallet::profile_commands::wallet_full_rescan,
-            wallet::profile_commands::wallet_full_rescan_cancel,
+            wallet::recovery_commands::recovery_scan_settings,
+            wallet::recovery_commands::recovery_scan_settings_save,
+            wallet::recovery_commands::recovery_scan_status,
+            wallet::recovery_commands::wallet_full_rescan,
+            wallet::recovery_commands::wallet_full_rescan_cancel,
             wallet::hardware_commands::hardware_list,
             wallet::hardware_commands::hardware_cancel_operations,
             wallet::hardware_commands::hardware_list_for_device_types,
@@ -286,6 +285,7 @@ pub fn run() {
             wallet::coordination_commands::coordination_mobile_accept,
             wallet::coordination_commands::coordination_pending_mobile_pairings,
             wallet::coordination_commands::coordination_mobile_resume,
+            wallet::coordination_commands::coordination_mobile_pending_backup,
             wallet::coordination_commands::coordination_mobile_await_final,
             wallet::coordination_commands::coordination_desktop_accept,
             wallet::coordination_commands::coordination_desktop_finalize,

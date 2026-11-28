@@ -1,5 +1,7 @@
 # ADR 0025: Hostname-preserving Tor RPC transport
 
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
+
 - Status: Accepted for test networks; supersedes the Tor transport portion of ADR 0016; mainnet remains blocked
 - Date: 2026-08-11
 

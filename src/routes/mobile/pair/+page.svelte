@@ -19,17 +19,9 @@
     type PendingMobilePairing
   } from '$lib/wallet';
 
-  let stage = $state<'invite' | 'confirm' | 'response' | 'final'>('invite');
-  let invitationFrames = $state<string[]>([]);
-  let invitationJson = $state('');
-  let walletName = $state('');
-  let network = $state('');
-  let threshold = $state(0);
-  let signerCount = $state(0);
+  let stage = $state<'invite' | 'response' | 'final'>('invite');
   let comparisonCode = $state('');
-  let signerLabel = $state('My iPhone');
   let pin = $state('');
-  let confirmation = $state('');
   let response = $state<PairingResponse | null>(null);
   let finalFrames = $state<string[]>([]);
   let finalSessionId = $state('');
@@ -41,30 +33,23 @@
   let resumePin = $state('');
   let resumeError = $state('');
   let resumeNotice = $state('');
-  let pairingPage: HTMLDivElement;
+  let backupPin = $state('');
+  let backupBusy = $state(false);
+  let backupError = $state('');
+  let backupNotice = $state('');
+  let backupGeneration = 0;
+  const backupSessionId = $derived(response?.sessionId ?? selectedPendingSession);
+  let pairingPage: HTMLDivElement | undefined;
   let keyboardActive = $state(false);
+  let disposed = false;
   const pairingSteps = $derived([
     translate($locale, 'Invitation'),
     translate($locale, 'Phone key'),
     translate($locale, 'Desktop'),
     translate($locale, 'Wallet policy')
   ]);
-  const pairingStep = $derived(
-    stage === 'invite'
-      ? pendingPairings.length > 0
-        ? 3
-        : 1
-      : stage === 'confirm'
-        ? 2
-        : stage === 'response'
-          ? 3
-          : 4
-  );
-  const pageTitle = $derived(
-    stage === 'invite' && pendingPairings.length === 0
-      ? translate($locale, 'Join a shared wallet')
-      : translate($locale, 'Pair phone')
-  );
+  const pairingStep = $derived(stage === 'invite' ? 3 : stage === 'response' ? 3 : 4);
+  const pageTitle = $derived(translate($locale, 'Finish existing pairing'));
 
   function isTextEntry(element: Element | null): element is HTMLInputElement | HTMLTextAreaElement {
     return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
@@ -79,7 +64,7 @@
   function finishInputFocus() {
     setTimeout(() => {
       keyboardActive =
-        isTextEntry(document.activeElement) && pairingPage.contains(document.activeElement);
+        isTextEntry(document.activeElement) && !!pairingPage?.contains(document.activeElement);
     }, 0);
   }
 
@@ -98,16 +83,71 @@
 
   onMount(() => {
     void loadPendingPairings();
+    const clearBackgroundCredentials = () => {
+      if (document.visibilityState !== 'visible') {
+        pin = '';
+        resumePin = '';
+        backupPin = '';
+      }
+    };
+    document.addEventListener('visibilitychange', clearBackgroundCredentials);
+    return () => document.removeEventListener('visibilitychange', clearBackgroundCredentials);
   });
 
   onDestroy(() => {
+    disposed = true;
     pin = '';
-    confirmation = '';
     resumePin = '';
+    backupPin = '';
+    ++backupGeneration;
   });
 
+  function resetPendingBackup() {
+    backupPin = '';
+    backupError = '';
+    backupNotice = '';
+    ++backupGeneration;
+  }
+
+  async function revealPendingBackup() {
+    const sessionId = backupSessionId;
+    if (!sessionId || !backupPin || busy || backupBusy) return;
+    const credential = backupPin;
+    backupPin = '';
+    backupError = '';
+    backupNotice = '';
+    backupBusy = true;
+    const generation = ++backupGeneration;
+    const current = () =>
+      !disposed && generation === backupGeneration && sessionId === backupSessionId;
+    try {
+      const result = await walletService.revealPendingMobilePairingBackup(sessionId, credential);
+      if (!current()) return;
+      backupNotice = translate(
+        $locale,
+        result.cancelled
+          ? 'Backup closed. Your saved phone setup is unchanged.'
+          : result.verified
+            ? 'Recovery backup checked in the native window. Your saved phone setup is unchanged.'
+            : 'Recovery words were shown only in the native window. Your saved phone setup is unchanged.'
+      );
+      toast({
+        title: 'Saved phone backup',
+        description: backupNotice,
+        tone: result.cancelled ? 'default' : 'success'
+      });
+    } catch (cause) {
+      if (!current()) return;
+      backupError = localizedError(cause, $locale, 'The saved phone backup could not be opened.');
+      toast({ title: 'Saved phone backup', description: backupError, tone: 'danger' });
+    } finally {
+      backupPin = '';
+      backupBusy = false;
+    }
+  }
+
   async function resumePendingPairing() {
-    if (!selectedPendingSession || !resumePin) return;
+    if (!selectedPendingSession || !resumePin || busy || backupBusy) return;
     busy = true;
     resumeError = '';
     resumeNotice = '';
@@ -115,11 +155,6 @@
       response = await walletService.resumePairingOnMobile(selectedPendingSession, resumePin);
       comparisonCode = response.comparisonCode;
       stage = response.awaitingFinalPolicy ? 'final' : 'response';
-      toast({
-        title: 'Pairing resumed',
-        description: 'The same invitation-bound response is ready for desktop.',
-        tone: 'success'
-      });
     } catch (cause) {
       resumeError = localizedError(cause, $locale, 'The pending pairing could not be resumed.');
     } finally {
@@ -129,7 +164,8 @@
   }
 
   async function cancelPendingPairing() {
-    if (!selectedPendingSession) return;
+    if (!selectedPendingSession || busy || backupBusy) return;
+    resetPendingBackup();
     busy = true;
     resumeError = '';
     resumeNotice = '';
@@ -139,10 +175,7 @@
         (pairing) => pairing.sessionId !== selectedPendingSession
       );
       selectedPendingSession = pendingPairings[0]?.sessionId ?? '';
-      resumeNotice = translate(
-        $locale,
-        'Pending pairing cancelled. Scan a new invitation to restart.'
-      );
+      resumeNotice = translate($locale, 'Pending pairing cancelled.');
       toast({
         title: 'Pending pairing cancelled',
         description: 'The staged phone key was removed.',
@@ -156,58 +189,8 @@
     }
   }
 
-  async function receiveInvitation(frame: string) {
-    invitationFrames = [...invitationFrames, frame];
-    try {
-      const decoded = await walletService.decodePairingInvitation(invitationFrames);
-      invitationJson = decoded.invitationJson;
-      comparisonCode = decoded.comparisonCode;
-      const invitation = JSON.parse(invitationJson) as {
-        walletName: string;
-        network: string;
-        threshold: number;
-        signerCount: number;
-        token: string;
-        sessionId: string;
-      };
-      walletName = invitation.walletName;
-      network = invitation.network;
-      threshold = invitation.threshold;
-      signerCount = invitation.signerCount;
-      stage = 'confirm';
-      error = '';
-      return true;
-    } catch (cause) {
-      if (cause instanceof WalletError && cause.code === 'qr_incomplete') return false;
-      error = localizedError(cause, $locale, 'This QR could not be verified.');
-      throw cause;
-    }
-  }
-
-  async function createSigner() {
-    if (!invitationJson || pin !== confirmation || !pin || !signerLabel.trim()) return;
-    busy = true;
-    error = '';
-    try {
-      response = await walletService.acceptPairingOnMobile(invitationJson, signerLabel, pin);
-      comparisonCode = response.comparisonCode;
-      stage = 'response';
-      toast({
-        title: 'Mobile key ready',
-        description: 'Compare the six digits, then let desktop scan this response.',
-        tone: 'success'
-      });
-    } catch (cause) {
-      error = localizedError(cause, $locale, 'The mobile signer could not be created.');
-    } finally {
-      pin = '';
-      confirmation = '';
-      busy = false;
-    }
-  }
-
   async function awaitFinalPolicy() {
-    if (!response || !pin || busy) return;
+    if (!response || !pin || busy || backupBusy) return;
     busy = true;
     error = '';
     try {
@@ -225,27 +208,27 @@
   async function receiveFinal(frame: string) {
     finalFrames = [...finalFrames, frame];
     try {
-      finalSessionId = await walletService.inspectFinalPairingOnMobile(finalFrames);
+      const sessionId = await walletService.inspectFinalPairingOnMobile(finalFrames);
+      if (sessionId !== response?.sessionId) {
+        throw new WalletError('pairing_authentication_failed', 'Scan the QR for this pairing.');
+      }
+      finalSessionId = sessionId;
       error = '';
       return true;
     } catch (cause) {
       if (cause instanceof WalletError && cause.code === 'qr_incomplete') return false;
-      error = localizedError(cause, $locale, 'This QR could not be verified.');
       throw cause;
     }
   }
 
   async function completePairing() {
-    if (!finalSessionId || !pin || busy) return;
+    if (!finalSessionId || !pin || busy || backupBusy) return;
     busy = true;
     error = '';
     try {
       await walletService.completePairingOnMobile(finalFrames, pin);
-      toast({
-        title: 'Shared wallet paired',
-        description: 'This phone holds one signer; desktop remains the coordinator.',
-        tone: 'success'
-      });
+      if (disposed) return;
+      toast({ title: 'Shared wallet paired', tone: 'success' });
       await goto('/multisig');
     } catch (cause) {
       error = localizedError(cause, $locale, 'The final wallet policy could not be accepted.');
@@ -287,18 +270,14 @@
       <InstructionCard>
         <span class="step-icon"><LockKeyhole size={22} /></span>
         <div>
-          <strong>{translate($locale, 'Finish an interrupted pairing')}</strong><small
-            >{translate(
-              $locale,
-              'Enter the pairing PIN once. Groot does not retain it after the app restarts.'
-            )}</small
-          >
+          <strong>{translate($locale, 'Phone key saved')}</strong>
         </div>
         {#if pendingPairings.length > 1}
           <label class="field"
             ><span>{translate($locale, 'Pending session')}</span><select
               bind:value={selectedPendingSession}
-              disabled={busy}
+              disabled={busy || backupBusy}
+              onchange={resetPendingBackup}
             >
               {#each pendingPairings as pairing}
                 <option value={pairing.sessionId}>{pairing.sessionId.slice(0, 8)}</option>
@@ -318,13 +297,13 @@
           <Button
             class="full"
             loading={busy}
-            disabled={!selectedPendingSession || !resumePin}
+            disabled={backupBusy || !selectedPendingSession || !resumePin}
             onclick={resumePendingPairing}>{translate($locale, 'Resume pairing')}</Button
           >
           <Button
             variant="secondary"
             class="full"
-            disabled={busy || !selectedPendingSession}
+            disabled={busy || backupBusy || !selectedPendingSession}
             onclick={cancelPendingPairing}>{translate($locale, 'Cancel pending pairing')}</Button
           >
         </div>
@@ -340,80 +319,21 @@
       </InstructionCard>
     {:else if pendingPairingsLoaded && pendingPairings.length === 0}
       <InstructionCard>
-        <span class="step-icon"><ScanLine size={22} /></span>
-        <div>
-          <strong>{translate($locale, 'Scan the desktop invitation')}</strong><small
-            >{translate(
-              $locale,
-              'The invitation expires in 15 minutes and can add one phone.'
-            )}</small
-          >
-        </div>
-        <UrQrScanner
-          acceptedTypes={['groot-invite']}
-          prompt={translate($locale, 'Point the camera at the Groot desktop invitation')}
-          onframe={receiveInvitation}
-          onreset={() => {
-            invitationFrames = [];
-            error = '';
-          }}
+        <WarningNotice
+          role="status"
+          title={translate($locale, 'Phone pairing paused')}
+          body={translate(
+            $locale,
+            'New phone pairing is paused in this desktop release. Existing phone-signer wallets remain available.'
+          )}
         />
       </InstructionCard>
     {/if}
-  {:else if stage === 'confirm'}
-    <InstructionCard>
-      <span class="step-icon"><Smartphone size={22} /></span>
-      <div>
-        <strong>{walletName}</strong><small>{network} · {threshold} of {signerCount}</small>
-      </div>
-      <div class="security-note">
-        <ShieldCheck size={18} /><span
-          ><strong>{translate($locale, 'Words-only recovery')}</strong><small
-            >{translate(
-              $locale,
-              'Write down all 24 words. The PIN unlocks this phone only.'
-            )}</small
-          ></span
-        >
-      </div>
-      <div class="comparison" aria-label={translate($locale, 'Pairing comparison code')}>
-        <small>{translate($locale, 'Both devices must show')}</small><strong
-          >{comparisonCode}</strong
-        >
-      </div>
-      <label class="field"
-        ><span>{translate($locale, 'Phone name')}</span><input
-          bind:value={signerLabel}
-          maxlength="48"
-          autocomplete="off"
-        /></label
-      >
-      <PasswordField bind:value={pin} label={translate($locale, 'Local app PIN')} />
-      <PasswordField bind:value={confirmation} label={translate($locale, 'Confirm PIN')} />
-      {#if error}<WarningNotice
-          tone="danger"
-          icon
-          role="alert"
-          ariaLive="polite"
-          body={error}
-        />{/if}
-      <Button
-        class="full"
-        loading={busy}
-        disabled={!pin || pin !== confirmation || !signerLabel.trim()}
-        onclick={createSigner}>{translate($locale, 'Create phone key')}</Button
-      >
-    </InstructionCard>
   {:else if stage === 'response' && response}
     <InstructionCard>
       <span class="step-icon"><LockKeyhole size={22} /></span>
       <div>
-        <strong>{translate($locale, 'Let desktop scan this response')}</strong><small
-          >{translate(
-            $locale,
-            'The account xpub is encrypted and signed for this invitation.'
-          )}</small
-        >
+        <strong>{translate($locale, 'Scan this QR on desktop')}</strong>
       </div>
       <AnimatedUrQr
         frames={response.frames}
@@ -422,10 +342,7 @@
         label={translate($locale, 'Encrypted mobile signer QR')}
       />
       <p class="qr-guidance">
-        {translate(
-          $locale,
-          'Turn up screen brightness, hold the phone steady, or tap the QR to enlarge it.'
-        )}
+        {translate($locale, 'Tap the QR to enlarge it.')}
       </p>
       <div class="comparison" aria-label={translate($locale, 'Pairing comparison code')}>
         <small>{translate($locale, 'Both devices must show')}</small><strong
@@ -445,7 +362,7 @@
           ariaLive="polite"
           body={error}
         />{/if}
-      <Button class="full" loading={busy} disabled={!pin} onclick={awaitFinalPolicy}
+      <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={awaitFinalPolicy}
         >{translate($locale, 'Desktop scanned this phone key')}</Button
       >
     </InstructionCard>
@@ -453,9 +370,7 @@
     <InstructionCard>
       <span class="step-icon"><ScanLine size={22} /></span>
       <div>
-        <strong>{translate($locale, 'Finish on desktop')}</strong><small
-          >{translate($locale, 'Scan the final wallet QR shown on desktop.')}</small
-        >
+        <strong>{translate($locale, 'Scan the final wallet policy')}</strong>
       </div>
       {#if error}<WarningNotice
           tone="danger"
@@ -470,16 +385,52 @@
         onframe={receiveFinal}
         onreset={() => {
           finalFrames = [];
+          finalSessionId = '';
           error = '';
         }}
       />
       {#if finalSessionId}
         <PasswordField bind:value={pin} label={translate($locale, 'Local app PIN')} />
-        <Button class="full" loading={busy} disabled={!pin} onclick={completePairing}
+        <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={completePairing}
           >{translate($locale, 'Accept wallet policy')}</Button
         >
       {/if}
     </InstructionCard>
+  {/if}
+
+  {#if backupSessionId}
+    <section aria-label={translate($locale, 'Saved phone backup')}>
+      <InstructionCard>
+        <strong>{translate($locale, 'Keep the saved phone key recoverable')}</strong>
+        <p>
+          {translate(
+            $locale,
+            'Use the native backup window to save this phone key’s recovery words. This does not finish an interrupted desktop pairing.'
+          )}
+        </p>
+        <PasswordField
+          bind:value={backupPin}
+          label={translate($locale, 'App PIN for saved phone backup')}
+          disabled={busy || backupBusy}
+        />
+        {#if backupError}<WarningNotice
+            tone="danger"
+            icon
+            role="alert"
+            ariaLive="polite"
+            body={backupError}
+          />{/if}
+        {#if backupNotice}<p class="inline-success" role="status">{backupNotice}</p>{/if}
+        <Button
+          variant="secondary"
+          class="full"
+          loading={backupBusy}
+          disabled={busy || !backupPin}
+          onclick={revealPendingBackup}
+          >{translate($locale, 'Show saved phone recovery words')}</Button
+        >
+      </InstructionCard>
+    </section>
   {/if}
 
   <Button variant="secondary" class="full pairing-exit" href="/"
@@ -531,17 +482,6 @@
     border-radius: 0.8rem;
     color: var(--link);
     background: color-mix(in srgb, var(--link) 12%, transparent);
-  }
-  .security-note {
-    display: flex;
-    gap: 0.75rem;
-    padding: 0.9rem;
-    border-radius: 0.8rem;
-    background: var(--surface-inset);
-  }
-  .security-note span {
-    display: grid;
-    gap: 0.2rem;
   }
   .comparison {
     display: grid;

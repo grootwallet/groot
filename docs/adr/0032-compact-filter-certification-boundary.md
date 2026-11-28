@@ -1,5 +1,7 @@
 # ADR 0032: Compact-filter certification boundary
 
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
+
 ## Status
 
 Accepted as a clarification of ADR 0031. It does not enable mainnet or replace Kyoto.

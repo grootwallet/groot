@@ -1,5 +1,7 @@
 # ADR 0033: Defer compact-filter expansion and Issue #7 closure
 
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
+
 ## Status
 
 Accepted as a clarification and partial supersession of ADR 0031's shared-cache expectation. ADR 0032's verified-update and certification boundary remains unchanged.
