@@ -1,6 +1,44 @@
 import type { CatalogSection } from './types';
 
 export const coordinationCopy = {
+  'Saved phone backup': {
+    fr: 'Sauvegarde du téléphone enregistré',
+    es: 'Copia del teléfono guardado'
+  },
+  'Keep the saved phone key recoverable': {
+    fr: 'Conserver la possibilité de restaurer la clé du téléphone',
+    es: 'Conserva la recuperación de la clave del teléfono'
+  },
+  'Use the native backup window to save this phone key’s recovery words. This does not finish an interrupted desktop pairing.':
+    {
+      fr: 'Utilisez la fenêtre native de sauvegarde pour conserver les mots de récupération de cette clé. Cela ne termine pas une association interrompue sur l’ordinateur.',
+      es: 'Usa la ventana nativa para guardar las palabras de recuperación de esta clave. Esto no finaliza un emparejamiento interrumpido en el ordenador.'
+    },
+  'App PIN for saved phone backup': {
+    fr: 'PIN de l’application pour cette sauvegarde',
+    es: 'PIN de la aplicación para esta copia'
+  },
+  'Show saved phone recovery words': {
+    fr: 'Afficher les mots du téléphone enregistré',
+    es: 'Mostrar palabras del teléfono guardado'
+  },
+  'Backup closed. Your saved phone setup is unchanged.': {
+    fr: 'Sauvegarde fermée. La configuration enregistrée est inchangée.',
+    es: 'Copia cerrada. La configuración guardada no ha cambiado.'
+  },
+  'Recovery backup checked in the native window. Your saved phone setup is unchanged.': {
+    fr: 'Sauvegarde vérifiée dans la fenêtre native. La configuration enregistrée est inchangée.',
+    es: 'Copia verificada en la ventana nativa. La configuración guardada no ha cambiado.'
+  },
+  'Recovery words were shown only in the native window. Your saved phone setup is unchanged.': {
+    fr: 'Les mots ont été affichés uniquement dans la fenêtre native. La configuration enregistrée est inchangée.',
+    es: 'Las palabras se han mostrado solo en la ventana nativa. La configuración guardada no ha cambiado.'
+  },
+  'The saved phone backup could not be opened.': {
+    fr: 'Impossible d’ouvrir la sauvegarde de ce téléphone.',
+    es: 'No se ha podido abrir la copia de este teléfono.'
+  },
+
   'Mobile signing requires the complete previous transaction for every input. Export the full PSBT from the coordinator.':
     {
       fr: 'La signature mobile nécessite la transaction précédente complète pour chaque entrée. Exportez la PSBT complète depuis le coordinateur.',

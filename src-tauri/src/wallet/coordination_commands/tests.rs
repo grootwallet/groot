@@ -600,6 +600,372 @@ fn staged_mobile_response_is_recreated_exactly_after_restart() {
     }
 }
 
+fn backup_pending_stage(
+    state: &AppState,
+    directory: &Path,
+    session_id: &str,
+    credential: Zeroizing<String>,
+    present: impl FnOnce(&str) -> Result<native_backup::BackupOutcome, String>,
+) -> ApiResult<PendingMobileBackupDto> {
+    let expected_epoch = *state.wallet_command_epoch.lock().unwrap();
+    pending_mobile_backup_with(
+        state,
+        directory,
+        session_id,
+        expected_epoch,
+        credential,
+        present,
+    )
+}
+
+fn pending_backup_stage(invitation: PairingInvitation) -> PendingMobileSecret {
+    PendingMobileSecret {
+        version: 1,
+        invitation,
+        mnemonic: Zeroizing::new(mobile_mnemonic().to_string()),
+        signer_label: "Existing staged phone".to_owned(),
+        backup_verified: false,
+        awaiting_final_policy: true,
+    }
+}
+
+fn store_pending_backup_fixture(directory: &Path, session_id: &str, payload: &[u8]) -> PathBuf {
+    let path = pending_mobile_secret_path_in(directory, session_id).unwrap();
+    secure_store::store(
+        &path,
+        payload,
+        "existing-stage-pin",
+        wallet_secret_context(staging_session_uuid(session_id).unwrap()),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn pending_mobile_backup_recovers_the_exact_expired_staged_key_after_restart_without_a_profile() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    assert!(staged.invitation.validate(now()).is_err());
+    let session = staged.invitation.session_id.clone();
+    let path = store_pending_backup_fixture(
+        &directory.0,
+        &session,
+        &serde_json::to_vec(&staged).unwrap(),
+    );
+    let draft = directory.0.join("multisig-setup-draft.json");
+    fs::write(&draft, b"existing public draft remains untouched").unwrap();
+    let before = fs::read(&path).unwrap();
+    let expected = derive_mobile_account(&mobile_mnemonic()).unwrap();
+    let unrelated = Mnemonic::from_entropy(&[19_u8; 32]).unwrap();
+    let unrelated_fingerprint = derive_mobile_account(&unrelated).unwrap().0;
+
+    // A fresh AppState has no selected/unlocked wallet or desktop RAM session.
+    // Reopening the same authenticated envelope after restart yields its key.
+    for _ in 0..2 {
+        let state = AppState::default();
+        assert!(state.desktop_pairings.lock().unwrap().is_empty());
+        assert!(state
+            .authenticated_software_descriptors
+            .lock()
+            .unwrap()
+            .is_empty());
+        let result = backup_pending_stage(
+            &state,
+            &directory.0,
+            &session,
+            Zeroizing::new("existing-stage-pin".to_owned()),
+            |words| {
+                assert!(state.operations.try_lock().is_err());
+                assert!(state.metadata_operations.try_lock().is_err());
+                let actual = Mnemonic::parse(words).unwrap();
+                assert_eq!(actual.word_count(), 24);
+                assert_eq!(actual, mobile_mnemonic());
+                let account = derive_mobile_account(&actual).unwrap();
+                assert_eq!(account.0, expected.0);
+                assert_eq!(account.2, expected.2);
+                assert_ne!(account.0, unrelated_fingerprint);
+                Ok(native_backup::BackupOutcome {
+                    cancelled: false,
+                    verified: true,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::json!({ "cancelled": false, "verified": true })
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read(&draft).unwrap(),
+            b"existing public draft remains untouched"
+        );
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn pending_mobile_backup_cancellation_and_native_errors_preserve_the_key_and_retry() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    let session = staged.invitation.session_id.clone();
+    let path = store_pending_backup_fixture(
+        &directory.0,
+        &session,
+        &serde_json::to_vec(&staged).unwrap(),
+    );
+    let before = fs::read(&path).unwrap();
+    let state = AppState::default();
+    for outcome in [
+        native_backup::BackupOutcome {
+            cancelled: true,
+            verified: false,
+        },
+        native_backup::BackupOutcome {
+            cancelled: false,
+            verified: false,
+        },
+    ] {
+        let result = backup_pending_stage(
+            &state,
+            &directory.0,
+            &session,
+            Zeroizing::new("existing-stage-pin".to_owned()),
+            |_| Ok(outcome),
+        )
+        .unwrap();
+        assert_eq!(result.cancelled, outcome.cancelled);
+        assert_eq!(result.verified, outcome.verified);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let error = backup_pending_stage(
+        &state,
+        &directory.0,
+        &session,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| Err("synthetic native sheet failure".to_owned()),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "internal_error");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let retried = backup_pending_stage(
+        &state,
+        &directory.0,
+        &session,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| {
+            Ok(native_backup::BackupOutcome {
+                cancelled: false,
+                verified: true,
+            })
+        },
+    )
+    .unwrap();
+    assert!(retried.verified);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[test]
+fn pending_mobile_backup_authenticates_and_throttles_before_any_native_presentation() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    let session = staged.invitation.session_id.clone();
+    let path = store_pending_backup_fixture(
+        &directory.0,
+        &session,
+        &serde_json::to_vec(&staged).unwrap(),
+    );
+    let before = fs::read(&path).unwrap();
+    let state = AppState::default();
+    for _ in 0..5 {
+        let error = backup_pending_stage(
+            &state,
+            &directory.0,
+            &session,
+            Zeroizing::new("wrong-stage-pin".to_owned()),
+            |_| panic!("wrong PIN must not reach native presentation"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_credential");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let error = backup_pending_stage(
+        &state,
+        &directory.0,
+        &session,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| panic!("throttled PIN must not reach native presentation"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "rate_limited");
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn pending_mobile_backup_binds_both_envelope_context_and_decrypted_session_identity() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    let original = staged.invitation.session_id.clone();
+    let path = store_pending_backup_fixture(
+        &directory.0,
+        &original,
+        &serde_json::to_vec(&staged).unwrap(),
+    );
+    let before = fs::read(&path).unwrap();
+    let other = Uuid::new_v4().to_string();
+    let swapped = pending_mobile_secret_path_in(&directory.0, &other).unwrap();
+    fs::copy(&path, &swapped).unwrap();
+    let state = AppState::default();
+    let error = backup_pending_stage(
+        &state,
+        &directory.0,
+        &other,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| panic!("a swapped encrypted envelope must not reach the native sheet"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_credential");
+    assert_eq!(fs::read(&swapped).unwrap(), before);
+
+    // Even an authenticated legacy/unbound payload must identify this session.
+    let mismatched =
+        store_pending_backup_fixture(&directory.0, &other, &serde_json::to_vec(&staged).unwrap());
+    let mismatch_before = fs::read(&mismatched).unwrap();
+    let error = backup_pending_stage(
+        &state,
+        &directory.0,
+        &other,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| panic!("decrypted session mismatch must not reach the native sheet"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "wallet_corrupt");
+    assert_eq!(fs::read(&mismatched).unwrap(), mismatch_before);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn pending_mobile_backup_rejects_a_lock_or_selection_change_while_queued() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    let session = staged.invitation.session_id.clone();
+    let path = store_pending_backup_fixture(
+        &directory.0,
+        &session,
+        &serde_json::to_vec(&staged).unwrap(),
+    );
+    let before = fs::read(&path).unwrap();
+    let state = AppState::default();
+    let initiated_epoch = *state.wallet_command_epoch.lock().unwrap();
+    invalidate_wallet_command_context(&state).unwrap();
+    let error = pending_mobile_backup_with(
+        &state,
+        &directory.0,
+        &session,
+        initiated_epoch,
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| panic!("a stale queued reveal must not reach the native sheet"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "wallet_selection_changed");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // A new explicit request remains possible using the same encrypted key.
+    assert!(
+        !backup_pending_stage(
+            &state,
+            &directory.0,
+            &session,
+            Zeroizing::new("existing-stage-pin".to_owned()),
+            |_| Ok(native_backup::BackupOutcome {
+                cancelled: false,
+                verified: false
+            }),
+        )
+        .unwrap()
+        .cancelled
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn pending_mobile_backup_rejects_invalid_saved_records_without_rewriting_them() {
+    let directory = TemporaryPairingDirectory::new();
+    let staged = pending_backup_stage(invitation(1));
+    let session = staged.invitation.session_id.clone();
+    let valid = serde_json::to_value(&staged).unwrap();
+    for (field, value, expected) in [
+        ("version", serde_json::json!(2), "wallet_corrupt"),
+        (
+            "mnemonic",
+            serde_json::json!("not valid recovery words"),
+            "wallet_corrupt",
+        ),
+        (
+            "mnemonic",
+            serde_json::json!(Mnemonic::from_entropy(&[3_u8; 16]).unwrap().to_string()),
+            "wallet_corrupt",
+        ),
+        ("unknownField", serde_json::json!(true), "wallet_corrupt"),
+        ("network", serde_json::json!("mainnet"), "wrong_network"),
+        (
+            "invitationVersion",
+            serde_json::json!(2),
+            "unsupported_coordination_version",
+        ),
+    ] {
+        let mut payload = valid.clone();
+        match field {
+            "network" => payload["invitation"]["network"] = value,
+            "invitationVersion" => payload["invitation"]["version"] = value,
+            _ => payload[field] = value,
+        }
+        let path = store_pending_backup_fixture(
+            &directory.0,
+            &session,
+            &serde_json::to_vec(&payload).unwrap(),
+        );
+        let before = fs::read(&path).unwrap();
+        let error = backup_pending_stage(
+            &AppState::default(),
+            &directory.0,
+            &session,
+            Zeroizing::new("existing-stage-pin".to_owned()),
+            |_| panic!("invalid saved record must not reach native presentation"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, expected, "{field}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn pending_mobile_backup_rejects_untrusted_paths_and_missing_keys_before_presentation() {
+    let directory = TemporaryPairingDirectory::new();
+    let state = AppState::default();
+    for session in ["", "../outside", "/absolute", "not-a-uuid"] {
+        let error = backup_pending_stage(
+            &state,
+            &directory.0,
+            session,
+            Zeroizing::new("existing-stage-pin".to_owned()),
+            |_| panic!("invalid session must not reach native presentation"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_coordination_payload");
+    }
+    let error = backup_pending_stage(
+        &state,
+        &directory.0,
+        &Uuid::new_v4().to_string(),
+        Zeroizing::new("existing-stage-pin".to_owned()),
+        |_| panic!("missing key must not reach native presentation"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "secure_storage_unavailable");
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+}
+
 #[test]
 fn staged_mobile_response_defaults_legacy_pairings_to_the_response_step() {
     let legacy = serde_json::json!({

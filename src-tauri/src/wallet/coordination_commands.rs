@@ -59,7 +59,7 @@ pub(crate) use dto::PendingDesktopPairing;
 pub use dto::{
     CoordinationMetadata, CoordinationStatusDto, DecodedPairingInvitationDto, MobileOutputDto,
     MobilePsbtReviewDto, MobileRecoveryRecordDto, PairingInvitationDto, PairingResponseDto,
-    PendingMobilePairingDto, SignedMobilePsbtDto,
+    PendingMobileBackupDto, PendingMobilePairingDto, SignedMobilePsbtDto,
 };
 use dto::{EncryptedEnvelope, PendingMobileSecret, ValidatedMobileWallet};
 use error_translation::*;
@@ -430,6 +430,107 @@ fn mobile_resume_inner(
         ));
     }
     pairing_response_from_staged(&staged)
+}
+
+/// Recover access to an existing staged key without starting or completing pairing.
+/// The session's authenticated encrypted file is the sole authority; no selected
+/// wallet, desktop RAM session, fresh entropy or profile write is involved.
+#[tauri::command]
+pub async fn coordination_mobile_pending_backup(
+    app: AppHandle,
+    session_id: String,
+    credential: String,
+) -> ApiResult<PendingMobileBackupDto> {
+    let credential = Zeroizing::new(credential);
+    require_software_key_operation()?;
+    let expected_epoch = *app
+        .state::<AppState>()
+        .wallet_command_epoch
+        .lock()
+        .map_err(internal)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let directory = pending_mobile_pairings_directory(&app)?;
+        pending_mobile_backup_with(
+            &state,
+            &directory,
+            &session_id,
+            expected_epoch,
+            credential,
+            |words| native_backup::present(&app, words),
+        )
+    })
+    .await
+    .map_err(internal)?
+}
+
+fn pending_mobile_backup_with(
+    state: &AppState,
+    directory: &Path,
+    session_id: &str,
+    expected_epoch: Uuid,
+    credential: Zeroizing<String>,
+    present: impl FnOnce(&str) -> Result<native_backup::BackupOutcome, String>,
+) -> ApiResult<PendingMobileBackupDto> {
+    // Cancellation and completion hold this same guard. Keep it through the
+    // native sheet so the authenticated stage cannot change underneath it.
+    let _operation = operation_guard(state)?;
+    if *state.wallet_command_epoch.lock().map_err(internal)? != expected_epoch {
+        return Err(api_error(
+            "wallet_selection_changed",
+            "The wallet selection or session changed. Retry the pending-key backup.",
+        ));
+    }
+    let words = load_pending_mobile_backup_words(state, directory, session_id, &credential)?;
+    let outcome = present(words.as_str()).map_err(internal)?;
+    Ok(PendingMobileBackupDto {
+        cancelled: outcome.cancelled,
+        verified: outcome.verified,
+    })
+}
+
+fn load_pending_mobile_backup_words(
+    state: &AppState,
+    directory: &Path,
+    session_id: &str,
+    credential: &str,
+) -> ApiResult<Zeroizing<String>> {
+    validate_credential(credential)?;
+    let session_uuid = staging_session_uuid(session_id)?;
+    check_staging_auth_throttle(state, session_uuid)?;
+    let staged_path = pending_mobile_secret_path_in(directory, session_id)?;
+    let staging = secure_store::load_without_migration(
+        &staged_path,
+        credential,
+        wallet_secret_context(session_uuid),
+    );
+    record_staging_attempt(state, session_uuid, &staging)?;
+    let staged_bytes = staging.map_err(secure_store_error)?;
+    let staged: PendingMobileSecret = serde_json::from_slice(&staged_bytes)
+        .map_err(|_| api_error("wallet_corrupt", "The pending mobile signer is malformed."))?;
+    if staged.version != 1 || staged.invitation.session_id != session_id {
+        return Err(api_error(
+            "wallet_corrupt",
+            "The pending mobile signer does not match its pairing session.",
+        ));
+    }
+    staged
+        .invitation
+        .validate_after_acceptance()
+        .map_err(coordination_api_error)?;
+    let mnemonic = Mnemonic::parse(staged.mnemonic.as_str()).map_err(|_| {
+        api_error(
+            "wallet_corrupt",
+            "The pending mobile recovery words are malformed.",
+        )
+    })?;
+    if mnemonic.word_count() != 24 {
+        return Err(api_error(
+            "wallet_corrupt",
+            "The pending mobile recovery words must contain exactly 24 words.",
+        ));
+    }
+    Ok(Zeroizing::new(mnemonic.to_string()))
 }
 
 #[tauri::command]

@@ -2797,6 +2797,12 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
       ? [{ sessionId: 'synthetic-pairing' }]
       : [];
   }
+  async revealPendingMobilePairingBackup(
+    _sessionId: string,
+    _credential: string
+  ): ReturnType<WalletPort['revealPendingMobilePairingBackup']> {
+    throw new WalletError('unsupported_operation', 'Recovery words require the native Groot app.');
+  }
   async resumePairingOnMobile(
     _sessionId: string,
     _credential: string

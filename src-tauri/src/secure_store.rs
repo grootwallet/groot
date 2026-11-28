@@ -455,6 +455,22 @@ pub fn load(
     load_portable(metadata_path, credential, context)
 }
 
+/// Authenticate an existing envelope without rewriting its portable format.
+/// Recovery-only readers must leave the sole encrypted working copy intact.
+/// Version 6 retains the same device-key authorization and credential policy.
+pub(crate) fn load_without_migration(
+    metadata_path: &Path,
+    credential: &str,
+    context: SecureStoreContext,
+) -> Result<Zeroizing<Vec<u8>>, SecureStoreError> {
+    let metadata = read_metadata(metadata_path)?;
+    if metadata.version == IOS_DEVICE_VERSION {
+        load_ios_metadata(metadata, credential, context)
+    } else {
+        decrypt_metadata(&metadata, credential, context)
+    }
+}
+
 fn device_wrap_aad(context: SecureStoreContext) -> Vec<u8> {
     format!(
         "groot/secure-store/v6/{}/{}/device-wrap",
@@ -892,6 +908,83 @@ mod tests {
         );
         fs::remove_dir_all(original_directory).unwrap();
         fs::remove_dir_all(restored_directory).unwrap();
+    }
+
+    #[test]
+    fn read_without_migration_preserves_every_supported_portable_envelope() {
+        let dir = directory();
+        let path = dir.join("secret.json");
+        let context = wallet_context(Uuid::new_v4());
+        for version in [
+            DEVICE_BOUND_VERSION,
+            LEGACY_PORTABLE_VERSION,
+            LEGACY_AAD_VERSION,
+            VERSION,
+        ] {
+            match version {
+                DEVICE_BOUND_VERSION => {
+                    write_v2_fixture(&path, b"existing encrypted key", "correct")
+                }
+                LEGACY_PORTABLE_VERSION => {
+                    write_v3_fixture(&path, b"existing encrypted key", "correct")
+                }
+                LEGACY_AAD_VERSION => write_v4_fixture(&path, b"existing encrypted key", "correct"),
+                VERSION => store(&path, b"existing encrypted key", "correct", context).unwrap(),
+                _ => unreachable!(),
+            }
+            let before = fs::read(&path).unwrap();
+            assert_eq!(
+                load_without_migration(&path, "wrong", context),
+                Err(SecureStoreError::InvalidCredential)
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            for _ in 0..2 {
+                assert_eq!(
+                    load_without_migration(&path, "correct", context)
+                        .unwrap()
+                        .as_slice(),
+                    b"existing encrypted key"
+                );
+                assert_eq!(fs::read(&path).unwrap(), before);
+                assert_eq!(read_metadata(&path).unwrap().version, version);
+            }
+            if version == VERSION {
+                assert_eq!(
+                    load_without_migration(&path, "correct", wallet_context(Uuid::new_v4())),
+                    Err(SecureStoreError::InvalidCredential)
+                );
+                let wrong_purpose =
+                    SecureStoreContext::new(context.wallet_id, SecureStorePurpose::NodeAuth);
+                assert_eq!(
+                    load_without_migration(&path, "correct", wrong_purpose),
+                    Err(SecureStoreError::InvalidCredential)
+                );
+                assert_eq!(fs::read(&path).unwrap(), before);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn read_without_migration_cannot_bypass_ios_device_key_authorization() {
+        let dir = directory();
+        let path = dir.join("secret.json");
+        let context = wallet_context(Uuid::new_v4());
+        let metadata = wrap_ios_metadata(
+            new_metadata(b"existing key", "correct", context).unwrap(),
+            context,
+            &[8_u8; KEY_BYTES],
+        )
+        .unwrap();
+        let encoded = encode_metadata(&metadata).unwrap();
+        write_owner_only(&path, &encoded).unwrap();
+        assert_eq!(
+            load_without_migration(&path, "correct", context),
+            Err(SecureStoreError::DeviceKeyUnavailable)
+        );
+        assert_eq!(fs::read(&path).unwrap(), encoded);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

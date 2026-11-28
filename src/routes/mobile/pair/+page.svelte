@@ -41,6 +41,12 @@
   let resumePin = $state('');
   let resumeError = $state('');
   let resumeNotice = $state('');
+  let backupPin = $state('');
+  let backupBusy = $state(false);
+  let backupError = $state('');
+  let backupNotice = $state('');
+  let backupGeneration = 0;
+  const backupSessionId = $derived(response?.sessionId ?? selectedPendingSession);
   let pairingPage: HTMLDivElement | undefined;
   let keyboardActive = $state(false);
   let disposed = false;
@@ -99,6 +105,16 @@
 
   onMount(() => {
     void loadPendingPairings();
+    const clearBackgroundCredentials = () => {
+      if (document.visibilityState !== 'visible') {
+        pin = '';
+        confirmation = '';
+        resumePin = '';
+        backupPin = '';
+      }
+    };
+    document.addEventListener('visibilitychange', clearBackgroundCredentials);
+    return () => document.removeEventListener('visibilitychange', clearBackgroundCredentials);
   });
 
   onDestroy(() => {
@@ -106,10 +122,56 @@
     pin = '';
     confirmation = '';
     resumePin = '';
+    backupPin = '';
+    ++backupGeneration;
   });
 
+  function resetPendingBackup() {
+    backupPin = '';
+    backupError = '';
+    backupNotice = '';
+    ++backupGeneration;
+  }
+
+  async function revealPendingBackup() {
+    const sessionId = backupSessionId;
+    if (!sessionId || !backupPin || busy || backupBusy) return;
+    const credential = backupPin;
+    backupPin = '';
+    backupError = '';
+    backupNotice = '';
+    backupBusy = true;
+    const generation = ++backupGeneration;
+    const current = () =>
+      !disposed && generation === backupGeneration && sessionId === backupSessionId;
+    try {
+      const result = await walletService.revealPendingMobilePairingBackup(sessionId, credential);
+      if (!current()) return;
+      backupNotice = translate(
+        $locale,
+        result.cancelled
+          ? 'Backup closed. Your saved phone setup is unchanged.'
+          : result.verified
+            ? 'Recovery backup checked in the native window. Your saved phone setup is unchanged.'
+            : 'Recovery words were shown only in the native window. Your saved phone setup is unchanged.'
+      );
+      toast({
+        title: 'Saved phone backup',
+        description: backupNotice,
+        tone: result.cancelled ? 'default' : 'success'
+      });
+    } catch (cause) {
+      if (!current()) return;
+      backupError = localizedError(cause, $locale, 'The saved phone backup could not be opened.');
+      toast({ title: 'Saved phone backup', description: backupError, tone: 'danger' });
+    } finally {
+      backupPin = '';
+      backupBusy = false;
+    }
+  }
+
   async function resumePendingPairing() {
-    if (!selectedPendingSession || !resumePin || busy) return;
+    if (!selectedPendingSession || !resumePin || busy || backupBusy) return;
     busy = true;
     resumeError = '';
     resumeNotice = '';
@@ -126,7 +188,8 @@
   }
 
   async function cancelPendingPairing() {
-    if (!selectedPendingSession || busy) return;
+    if (!selectedPendingSession || busy || backupBusy) return;
+    resetPendingBackup();
     busy = true;
     resumeError = '';
     resumeNotice = '';
@@ -181,7 +244,15 @@
   }
 
   async function createSigner() {
-    if (busy || !invitationJson || pin !== confirmation || !pin || !signerLabel.trim()) return;
+    if (
+      busy ||
+      backupBusy ||
+      !invitationJson ||
+      pin !== confirmation ||
+      !pin ||
+      !signerLabel.trim()
+    )
+      return;
     busy = true;
     error = '';
     try {
@@ -203,7 +274,7 @@
   }
 
   async function awaitFinalPolicy() {
-    if (!response || !pin || busy) return;
+    if (!response || !pin || busy || backupBusy) return;
     busy = true;
     error = '';
     try {
@@ -235,7 +306,7 @@
   }
 
   async function completePairing() {
-    if (!finalSessionId || !pin || busy) return;
+    if (!finalSessionId || !pin || busy || backupBusy) return;
     busy = true;
     error = '';
     try {
@@ -289,7 +360,8 @@
           <label class="field"
             ><span>{translate($locale, 'Pending session')}</span><select
               bind:value={selectedPendingSession}
-              disabled={busy}
+              disabled={busy || backupBusy}
+              onchange={resetPendingBackup}
             >
               {#each pendingPairings as pairing}
                 <option value={pairing.sessionId}>{pairing.sessionId.slice(0, 8)}</option>
@@ -309,13 +381,13 @@
           <Button
             class="full"
             loading={busy}
-            disabled={!selectedPendingSession || !resumePin}
+            disabled={backupBusy || !selectedPendingSession || !resumePin}
             onclick={resumePendingPairing}>{translate($locale, 'Resume pairing')}</Button
           >
           <Button
             variant="secondary"
             class="full"
-            disabled={busy || !selectedPendingSession}
+            disabled={busy || backupBusy || !selectedPendingSession}
             onclick={cancelPendingPairing}>{translate($locale, 'Cancel pending pairing')}</Button
           >
         </div>
@@ -386,7 +458,7 @@
       <Button
         class="full"
         loading={busy}
-        disabled={!pin || pin !== confirmation || !signerLabel.trim()}
+        disabled={backupBusy || !pin || pin !== confirmation || !signerLabel.trim()}
         onclick={createSigner}>{translate($locale, 'Create phone key')}</Button
       >
     </InstructionCard>
@@ -423,7 +495,7 @@
           ariaLive="polite"
           body={error}
         />{/if}
-      <Button class="full" loading={busy} disabled={!pin} onclick={awaitFinalPolicy}
+      <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={awaitFinalPolicy}
         >{translate($locale, 'Desktop scanned this phone key')}</Button
       >
     </InstructionCard>
@@ -452,11 +524,46 @@
       />
       {#if finalSessionId}
         <PasswordField bind:value={pin} label={translate($locale, 'Local app PIN')} />
-        <Button class="full" loading={busy} disabled={!pin} onclick={completePairing}
+        <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={completePairing}
           >{translate($locale, 'Accept wallet policy')}</Button
         >
       {/if}
     </InstructionCard>
+  {/if}
+
+  {#if backupSessionId}
+    <section aria-label={translate($locale, 'Saved phone backup')}>
+      <InstructionCard>
+        <strong>{translate($locale, 'Keep the saved phone key recoverable')}</strong>
+        <p>
+          {translate(
+            $locale,
+            'Use the native backup window to save this phone key’s recovery words. This does not finish an interrupted desktop pairing.'
+          )}
+        </p>
+        <PasswordField
+          bind:value={backupPin}
+          label={translate($locale, 'App PIN for saved phone backup')}
+          disabled={busy || backupBusy}
+        />
+        {#if backupError}<WarningNotice
+            tone="danger"
+            icon
+            role="alert"
+            ariaLive="polite"
+            body={backupError}
+          />{/if}
+        {#if backupNotice}<p class="inline-success" role="status">{backupNotice}</p>{/if}
+        <Button
+          variant="secondary"
+          class="full"
+          loading={backupBusy}
+          disabled={busy || !backupPin}
+          onclick={revealPendingBackup}
+          >{translate($locale, 'Show saved phone recovery words')}</Button
+        >
+      </InstructionCard>
+    </section>
   {/if}
 
   <Button variant="secondary" class="full pairing-exit" href="/"
