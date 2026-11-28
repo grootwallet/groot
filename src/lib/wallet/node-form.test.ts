@@ -3,6 +3,7 @@ import {
   localNodeConfig,
   localRpcUrl,
   nodeFormConfig,
+  supportsLocalCookie,
   isManagedNodeConfig,
   isRetiredNodeConfig
 } from './node-form';
@@ -27,6 +28,28 @@ describe('node connection form defaults (native validation remains authoritative
       torProxy: null
     });
     expect(nodeFormConfig('local_core', 'testnet4').torProxy).toBeNull();
+  });
+  it('offers Testnet4 automatic authentication only on a known desktop Mac', () => {
+    const mac = { platform: 'macos' as const, mobile: false };
+    expect(supportsLocalCookie('testnet4', mac)).toBe(true);
+    expect(nodeFormConfig('local_core', 'testnet4', mac)).toEqual({
+      backend: { type: 'local_core', url: 'http://127.0.0.1:48332' },
+      auth: 'cookie',
+      username: null,
+      torProxy: null
+    });
+    for (const platform of ['linux', 'windows', 'ios', 'android', 'browser'] as const) {
+      expect(supportsLocalCookie('testnet4', { platform, mobile: false })).toBe(false);
+      expect(localNodeConfig('testnet4', { platform, mobile: false }).auth).toBe('user_pass');
+    }
+    expect(supportsLocalCookie('testnet4')).toBe(false);
+    expect(supportsLocalCookie('testnet4', { ...mac, mobile: true })).toBe(false);
+    expect(supportsLocalCookie('mainnet', mac)).toBe(false);
+    expect(supportsLocalCookie('signet', mac)).toBe(false);
+    expect(nodeFormConfig('remote_core', 'testnet4', mac).auth).toBe('user_pass');
+  });
+  it('does not offer local cookies on a mobile runtime', () => {
+    expect(supportsLocalCookie('regtest', { platform: 'ios', mobile: true })).toBe(false);
   });
   it('recognizes only the complete managed presentation tuple', () => {
     const config = {

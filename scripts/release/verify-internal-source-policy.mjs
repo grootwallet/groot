@@ -15,6 +15,7 @@ import {
 // Queued-command review: docs/testing/maintenance-2026-11-07.md (18 November follow-up).
 // Gateway capacity/revocation review: the same follow-up and ADR 0123.
 // Desktop separation/recovery review: docs/testing/desktop-0.5.4-critical-source-review-2026-11-28.md
+// Local Testnet4 connection review: docs/testing/local-testnet4-source-review-2026-11-28.md
 const internalTextOverrides = new Map([
   ['src/lib/wallet/tauri.ts', '12543d103e98989b840b5e120ad44c72e63f02f4756a6bf8af8a6763b79ddd36'],
   [
@@ -68,7 +69,7 @@ const internalTextOverrides = new Map([
     'd694f758b83eff2b5686bd71cc8453c5404c4b9e296cb0ac7c6ea84f38ec04f6'
   ],
   ['src-tauri/src/proposal.rs', '20a1b4b60af932819948b48c5405c38289b2c2693f73fd4fb94f1b1da601e0a0'],
-  ['src-tauri/src/wallet.rs', '0fce91b3e08841f9a47ee7c83e4aac885cbefa7358685c7b62630df91436647b'],
+  ['src-tauri/src/wallet.rs', '556b52409e10b0096d7910bf9a9c3d32c666392f9fc1e1a64fca7e2a246f5d59'],
   [
     'src-tauri/src/wallet/export_commands.rs',
     '81221e759733bf6f905f8386c420b0b587a9c815fbda2dec87a5a9402f3a5998'
@@ -91,7 +92,7 @@ const internalTextOverrides = new Map([
   ],
   [
     'src-tauri/src/wallet/profile_commands.rs',
-    'db94731d40976d39249881ce77e1a517fe4ab8b19f0d6d6762d07620188379a5'
+    '358edde72c78facda3b6fe0b0cb69f8b21a7a60fe97d57e1719edf026ddac19d'
   ],
   [
     'services/core-gateway/gateway.py',
@@ -133,7 +134,7 @@ const internalTextOverrides = new Map([
   ['src/routes/+page.svelte', 'd7b639e08e1dbb599355ddf9108abedb238aeb8d3a148a3f9995c4e64b0454fe'],
   [
     'src/routes/settings/+page.svelte',
-    '5a731e2b2890c2299be6ee6c032c1af4019a1e845f016f3bcbe0d34a5880d660'
+    '50c2d38154bbeb9d12fc9edea249d1d15be5c1d961116f15bf6a5dbb80916249'
   ],
   [
     'src/routes/multisig/new/+page.svelte',

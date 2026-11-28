@@ -1,4 +1,4 @@
-import type { CoreNodeConfig } from './contracts';
+import type { CoreNodeConfig, RuntimePlatform } from './contracts';
 import type { SupportedNetwork as Network } from '$lib/config';
 
 export type NodeFormMode = 'managed' | 'local_core' | 'remote_core';
@@ -6,10 +6,20 @@ export function localRpcUrl(network: Network): string {
   const ports = { regtest: 18443, signet: 38332, testnet4: 48332, mainnet: 8332 };
   return `http://127.0.0.1:${ports[network]}`;
 }
-export function localNodeConfig(network: Network): CoreNodeConfig {
+export function supportsLocalCookie(
+  network: Network,
+  runtime?: Pick<RuntimePlatform, 'platform' | 'mobile'> | null
+): boolean {
+  if (runtime?.mobile) return false;
+  return network === 'regtest' || (network === 'testnet4' && runtime?.platform === 'macos');
+}
+export function localNodeConfig(
+  network: Network,
+  runtime?: Pick<RuntimePlatform, 'platform' | 'mobile'> | null
+): CoreNodeConfig {
   return {
     backend: { type: 'local_core', url: localRpcUrl(network) },
-    auth: network === 'regtest' ? 'cookie' : 'user_pass',
+    auth: supportsLocalCookie(network, runtime) ? 'cookie' : 'user_pass',
     username: null,
     torProxy: null
   };
@@ -26,9 +36,10 @@ export function isManagedNodeConfig(config: CoreNodeConfig, network: Network): b
 }
 export function nodeFormConfig(
   mode: Exclude<NodeFormMode, 'managed'>,
-  network: Network
+  network: Network,
+  runtime?: Pick<RuntimePlatform, 'platform' | 'mobile'> | null
 ): CoreNodeConfig {
-  if (mode === 'local_core') return localNodeConfig(network);
+  if (mode === 'local_core') return localNodeConfig(network, runtime);
   return {
     backend: {
       type: 'remote_core',

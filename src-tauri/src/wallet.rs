@@ -105,6 +105,8 @@ mod proposal_review;
 use proposal_review::*;
 #[path = "wallet/activity.rs"]
 pub(crate) mod activity;
+#[path = "wallet/local_core_auth.rs"]
+mod local_core_auth;
 
 const MAX_PRIVATE_JSON_BYTES: u64 = 256 * 1024;
 const MAX_CREDENTIAL_BYTES: usize = 1_024;
@@ -2596,6 +2598,7 @@ fn verify_selected_credential(app: &AppHandle, credential: &str) -> ApiResult<()
     }
 }
 
+#[cfg(test)]
 fn build_rpc_client(url: &str, auth: Auth, tor_proxy: Option<&str>) -> ApiResult<Client> {
     build_rpc_client_with_timeout(url, auth, tor_proxy, RPC_TIMEOUT)
 }
@@ -2729,22 +2732,7 @@ fn configured_rpc_client(
         .map_err(network_config_api_error)?
         .to_string();
     match config.auth {
-        RpcAuthMode::Cookie => {
-            if !is_regtest() {
-                return Err(api_error(
-                    "invalid_node_config",
-                    "Automatic cookie discovery is available only in Regtest builds. Configure explicit protected RPC credentials for this public-network rehearsal.",
-                ));
-            }
-            let cookie = regtest_dir()?.join("regtest").join(".cookie");
-            if !cookie.exists() {
-                return Err(api_error(
-                    "network_unavailable",
-                    "Groot cannot find the Regtest authentication cookie. Confirm the configured Regtest data directory and that Bitcoin Core is running.",
-                ));
-            }
-            build_rpc_client(&url, Auth::CookieFile(cookie), config.tor_proxy.as_deref())
-        }
+        RpcAuthMode::Cookie => local_cookie_rpc_client(app, config, &url, timeout),
         RpcAuthMode::UserPass => {
             let selected = selected_profile(app)?.id;
             let sessions = state.node_auth.lock().map_err(internal)?;
@@ -2771,29 +2759,42 @@ fn configured_rpc_client(
     }
 }
 
-fn candidate_rpc_client(config: &CoreNodeConfig, password: &str) -> ApiResult<Client> {
+fn local_cookie_rpc_client(
+    app: &AppHandle,
+    config: &CoreNodeConfig,
+    url: &str,
+    timeout: Duration,
+) -> ApiResult<Client> {
+    if !is_regtest() {
+        return local_core_auth::testnet4_cookie_client(app, config, timeout);
+    }
+    let cookie = regtest_dir()?.join("regtest").join(".cookie");
+    if !cookie.exists() {
+        return Err(api_error(
+            "network_unavailable",
+            "Groot cannot find the Regtest authentication cookie. Confirm the configured Regtest data directory and that Bitcoin Core is running.",
+        ));
+    }
+    build_rpc_client_with_timeout(
+        url,
+        Auth::CookieFile(cookie),
+        config.tor_proxy.as_deref(),
+        timeout,
+    )
+}
+
+fn candidate_rpc_client(
+    app: &AppHandle,
+    config: &CoreNodeConfig,
+    password: &str,
+) -> ApiResult<Client> {
     validate_first_mainnet_rpc_endpoint(&config.backend)?;
     let url = config
         .validate_supported()
         .map_err(network_config_api_error)?
         .to_string();
     let client = match config.auth {
-        RpcAuthMode::Cookie => {
-            if !is_regtest() {
-                return Err(api_error(
-                    "invalid_node_config",
-                    "Automatic cookie discovery is available only in Regtest builds. Configure explicit protected RPC credentials for this public-network rehearsal.",
-                ));
-            }
-            let cookie = regtest_dir()?.join("regtest").join(".cookie");
-            if !cookie.exists() {
-                return Err(api_error(
-                    "network_unavailable",
-                    "Groot cannot find the Regtest authentication cookie. Confirm the configured Regtest data directory and that Bitcoin Core is running.",
-                ));
-            }
-            build_rpc_client(&url, Auth::CookieFile(cookie), config.tor_proxy.as_deref())
-        }
+        RpcAuthMode::Cookie => local_cookie_rpc_client(app, config, &url, RPC_TIMEOUT),
         RpcAuthMode::UserPass => build_rpc_client_with_credentials(
             &url,
             config.username.as_deref(),

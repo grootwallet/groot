@@ -1568,11 +1568,19 @@ fn queued_wallet_context_attempt(
     metadata: bool,
     transition: impl FnOnce(&AppState, &Mutex<Uuid>, Uuid, Uuid),
 ) -> (ApiResult<()>, bool, bool) {
+    queued_wallet_context_attempt_with_session(metadata, metadata, transition)
+}
+
+fn queued_wallet_context_attempt_with_session(
+    metadata: bool,
+    initially_unlocked: bool,
+    transition: impl FnOnce(&AppState, &Mutex<Uuid>, Uuid, Uuid),
+) -> (ApiResult<()>, bool, bool) {
     use std::sync::mpsc;
     let state = AppState::default();
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();
-    if metadata {
+    if initially_unlocked {
         state.unlocked_wallets.lock().unwrap().unlock(first);
     }
     let selected = Mutex::new(first);
@@ -1720,6 +1728,101 @@ fn wallet_context_current_metadata_and_unlock_remain_available() {
         result.unwrap();
         assert_eq!(accessed, metadata);
         assert_eq!(verified, !metadata);
+    }
+}
+
+#[test]
+fn node_settings_full_guard_rejects_queued_selection_and_session_changes_before_pin_or_io() {
+    for return_to_first in [false, true] {
+        let (result, accessed, verified) = queued_wallet_context_attempt_with_session(
+            false,
+            true,
+            |state, selected, first, second| {
+                // Both wallets accept the same synthetic PIN in this harness.
+                state.unlocked_wallets.lock().unwrap().unlock(second);
+                invalidate_wallet_command_context(state).unwrap();
+                *selected.lock().unwrap() = second;
+                if return_to_first {
+                    invalidate_wallet_command_context(state).unwrap();
+                    *selected.lock().unwrap() = first;
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    for reopen in [false, true] {
+        let (result, accessed, verified) =
+            queued_wallet_context_attempt_with_session(false, true, |state, _, wallet_id, _| {
+                invalidate_wallet_command_context(state).unwrap();
+                state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+                if reopen {
+                    invalidate_wallet_command_context(state).unwrap();
+                    state.unlocked_wallets.lock().unwrap().unlock(wallet_id);
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    for expire_only in [false, true] {
+        let (result, accessed, verified) =
+            queued_wallet_context_attempt_with_session(false, true, |state, _, wallet_id, _| {
+                if expire_only {
+                    state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+                } else {
+                    invalidate_wallet_command_context(state).unwrap();
+                    state.unlocked_wallets.lock().unwrap().lock_all();
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    let (result, _, verified) =
+        queued_wallet_context_attempt_with_session(false, true, |_, _, _, _| {});
+    result.unwrap();
+    assert!(verified);
+}
+
+#[test]
+fn node_settings_commands_capture_before_queue_and_recheck_before_pin_files_or_rpc() {
+    let source = include_str!("profile_commands.rs");
+    for name in ["node_config_save", "network_setup_adopt"] {
+        let command = source
+            .split(&format!("pub async fn {name}("))
+            .nth(1)
+            .unwrap()
+            .split("#[tauri::command]")
+            .next()
+            .unwrap();
+        let capture = command
+            .find("capture_unlocked_wallet_command_context")
+            .unwrap();
+        let queued = command.find("spawn_blocking").unwrap();
+        let guard = command
+            .find("wallet_unlock_operation_guard(&state, context")
+            .unwrap();
+        let recheck = command
+            .find("recheck_unlocked_wallet_command_context")
+            .unwrap();
+        assert!(
+            capture < queued && queued < guard && guard < recheck,
+            "{name}"
+        );
+        for sink in [
+            "check_auth_throttle",
+            "candidate_rpc_client",
+            "node_config_path",
+        ] {
+            assert!(recheck < command.find(sink).unwrap(), "{name}: {sink}");
+        }
+        assert!(
+            command.contains("validate_wallet_command_context("),
+            "{name}"
+        );
+        assert!(
+            command.contains("local_core_auth::save_cookie_config("),
+            "{name}"
+        );
     }
 }
 

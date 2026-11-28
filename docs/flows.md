@@ -26,6 +26,8 @@ Consent names managed-service privacy. Approval pauses automatic sync, persists 
 
 Settings reuse is a separate explicit source-wallet action; its source must be unlocked. Copy connection/sync preferences only. Mainnet managed renewal is explicit. Retired Tor/Kyoto settings remain visible as unsupported; replacing them with a supported Core setting is explicit and authenticated, never a silent fallback.
 
+On macOS Testnet4: This Mac → Automatic (this Mac) → wallet PIN/passphrase → Save & test. Rust reads the standard local Core cookie and verifies the chain/genesis before saving. Missing/unsafe cookies produce an inline error and retry; username/password is the explicit alternative for a custom setup. Opening preserves saved manual settings. Changing mode and dispatching a request clears temporary credentials; stale results cannot update another wallet's form.
+
 `Settings → birthday/gap draft → credential → save → full scan → atomic completion OR cancel/failure`
 
 Show retained-history facts for pruned nodes. Keep old committed state distinct from current progress. Resume after lock/restart when possible; cancelled run progress is discarded. Normal automatic sync is selected-wallet, single-flight and 35-second post-attempt. Explicit activity/actions pause it; unavailable refresh keeps existing data with retry.

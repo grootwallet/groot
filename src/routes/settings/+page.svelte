@@ -90,7 +90,8 @@
     localNodeConfig as localNodeConfigForNetwork,
     isManagedNodeConfig as managedNodeConfig,
     nodeFormConfig,
-    isRetiredNodeConfig
+    isRetiredNodeConfig,
+    supportsLocalCookie
   } from '$lib/wallet/node-form';
   const walletShell = useWalletShellContext();
   let deleting = $state(false);
@@ -214,10 +215,14 @@
     networkSwitchError = $state(''),
     networkSwitching = $state(false);
   const localRpcUrl = rpcUrlForNetwork(defaultConfig.network);
-  const localNodeConfig = () => localNodeConfigForNetwork(defaultConfig.network);
+  const localNodeConfig = () => localNodeConfigForNetwork(defaultConfig.network, runtime);
+  let localCookieAvailable = $derived(supportsLocalCookie(defaultConfig.network, runtime));
   const isManagedNodeConfig = (config: CoreNodeConfig) =>
     managedNodeConfig(config, defaultConfig.network);
   let node = $state<CoreNodeConfig>(localNodeConfig());
+  let fixedCookieEndpoint = $derived(
+    defaultConfig.network === 'testnet4' && node.auth === 'cookie'
+  );
   let nodeMode = $state<'managed' | 'local_core' | 'remote_core' | 'tor'>('local_core');
   let managedNodeConfigured = $derived(isManagedNodeConfig(node));
   let managedRenewalAvailable = $derived(
@@ -669,15 +674,31 @@
     }
   }
   function setNodeLocation(type: 'managed' | 'local_core' | 'remote_core') {
+    if (busy) return;
     nodeMode = type;
+    walletCredential = '';
     if (type === 'managed') {
+      node = { ...node, username: null };
       nodePassword = '';
       nodeError = '';
       return;
     }
-    node = nodeFormConfig(type, defaultConfig.network);
+    node = nodeFormConfig(type, defaultConfig.network, runtime);
     nodePassword = '';
     nodeError = '';
+  }
+  function setNodeAuth(auth: CoreNodeConfig['auth']) {
+    if (busy || (auth === 'cookie' && !localCookieAvailable)) return;
+    node = {
+      ...node,
+      auth,
+      username: null,
+      backend:
+        auth === 'cookie' && defaultConfig.network === 'testnet4'
+          ? { type: 'local_core', url: localRpcUrl }
+          : { ...node.backend }
+    };
+    clearNodeCredentials();
   }
   function clearNodeCredentials() {
     nodePassword = '';
@@ -709,12 +730,28 @@
       managedNodeConfigured ? 'Renew managed access' : 'Use Groot managed node'
     );
   }
+  function nodeDescription() {
+    if (node.auth === 'cookie' && nodeMode === 'local_core')
+      return translate($locale, 'Used for activity sync, fee estimates, and broadcast.');
+    return translate(
+      $locale,
+      'Used for activity sync, fee estimates, and broadcast. Credentials are encrypted for this wallet.'
+    );
+  }
+  function nodeCredentialHint() {
+    if (node.auth === 'cookie' && nodeMode !== 'managed')
+      return translate($locale, 'Required to authorize this wallet’s node connection.');
+    return translate($locale, 'Required once to protect this wallet’s RPC credentials.');
+  }
   async function saveNode() {
     const current = settingsAction('node');
     busy = true;
     nodeError = '';
     try {
-      const result = await walletService.saveNodeConfig(node, nodePassword, walletCredential);
+      const submittedNode = { ...node, backend: { ...node.backend } };
+      const pending = walletService.saveNodeConfig(submittedNode, nodePassword, walletCredential);
+      nodePassword = walletCredential = '';
+      const result = await pending;
       if (!current()) return;
       connected = true;
       nodeStatus = result;
@@ -736,6 +773,7 @@
       if (!current()) return;
       connected = false;
       nodeError = localizedError(cause, $locale, 'Could not save this node.');
+      toast({ title: 'Node unavailable', description: nodeError, tone: 'danger' });
     } finally {
       if (current()) {
         nodePassword = '';
@@ -2769,20 +2807,20 @@
 <Modal
   open={nodeOpen}
   title={translate($locale, 'Connect Bitcoin Core')}
-  description={translate(
-    $locale,
-    'Used for activity sync, fee estimates, and broadcast. Credentials are encrypted for this wallet.'
-  )}
+  description={nodeDescription()}
   onclose={closeNodeSettings}
 >
   <div class="theme-choice node-location">
     {#if defaultConfig.network === 'mainnet'}<button
+        disabled={busy}
         class:active={nodeMode === 'managed'}
         onclick={() => setNodeLocation('managed')}>{translate($locale, 'Groot managed')}</button
       >{/if}{#if !mobileRuntime}<button
+        disabled={busy}
         class:active={nodeMode === 'local_core'}
         onclick={() => setNodeLocation('local_core')}>{translate($locale, 'This Mac')}</button
       >{/if}<button
+      disabled={busy}
       class:active={nodeMode === 'remote_core'}
       onclick={() => setNodeLocation('remote_core')}>{translate($locale, 'Custom remote')}</button
     >
@@ -2818,7 +2856,8 @@
     <label class="field"
       ><span>{translate($locale, 'RPC URL')}</span><input
         bind:value={node.backend.url}
-        readonly={nodeMode === 'tor'}
+        disabled={busy}
+        readonly={nodeMode === 'tor' || fixedCookieEndpoint}
         placeholder={translate(
           $locale,
           node.backend.type === 'local_core' ? localRpcUrl : 'https://node.example.com:8332'
@@ -2839,21 +2878,30 @@
         /></label
       >{/if}
     {#if nodeMode === 'local_core'}
-      {#if defaultConfig.network === 'regtest'}<div class="credential-warning">
+      {#if localCookieAvailable}<div class="credential-warning">
           <ShieldCheck size={16} />
           <p>
             <strong>{translate($locale, 'Automatic cookie authentication')}</strong><span
-              >{translate(
-                $locale,
-                'Uses Groot’s isolated local Regtest cookie. Switch to username/password only for a\n            custom local node.'
-              )}</span
+              >{#if defaultConfig.network === 'testnet4'}{translate(
+                  $locale,
+                  'Uses Bitcoin Core’s local login. No RPC username or password is needed. For a custom port or data folder, choose Username and password.'
+                )}{:else}{translate(
+                  $locale,
+                  'Uses Groot’s isolated local Regtest cookie. Switch to username/password only for a custom local node.'
+                )}{/if}</span
             >
           </p>
         </div>{/if}
       <label class="field"
-        ><span>{translate($locale, 'Authentication')}</span><select bind:value={node.auth}
-          >{#if defaultConfig.network === 'regtest'}<option value="cookie"
-              >{translate($locale, 'Local cookie')}</option
+        ><span>{translate($locale, 'Authentication')}</span><select
+          value={node.auth}
+          disabled={busy}
+          onchange={(event) => setNodeAuth(event.currentTarget.value as CoreNodeConfig['auth'])}
+          >{#if localCookieAvailable}<option value="cookie"
+              >{#if defaultConfig.network === 'testnet4'}{translate(
+                  $locale,
+                  'Automatic (this Mac)'
+                )}{:else}{translate($locale, 'Local cookie')}{/if}</option
             >{/if}<option value="user_pass">{translate($locale, 'Username and password')}</option
           ></select
         ></label
@@ -2862,12 +2910,14 @@
     {#if node.auth === 'user_pass' && nodeMode !== 'tor'}<label class="field"
         ><span>{translate($locale, 'RPC username')}</span><input
           value={node.username ?? ''}
+          disabled={busy}
           oninput={(event) => (node = { ...node, username: event.currentTarget.value })}
           autocomplete="off"
         /></label
       ><PasswordField
         label={translate($locale, 'RPC password')}
         bind:value={nodePassword}
+        disabled={busy}
         autocomplete="new-password"
         hint={translate($locale, 'Encrypted locally; never placed in the URL or public config.')}
       />{/if}{/if}
@@ -2877,8 +2927,9 @@
       <PasswordField
         label={credentialLabel}
         bind:value={walletCredential}
+        disabled={busy}
         autocomplete="current-password"
-        hint={translate($locale, 'Required once to protect this wallet’s RPC credentials.')}
+        hint={nodeCredentialHint()}
       />
     </div>{/if}
   {#if nodeError}<WarningNotice

@@ -1341,6 +1341,7 @@ pub async fn managed_node_configure(
         verified?;
         let destination = selected_profile(&app)?.id;
         let pending = managed_mainnet_node_admission(
+            &app,
             MainnetNodeAdmissionScope::ExistingWallet(destination),
         )
         .ok_or_else(|| {
@@ -1422,7 +1423,7 @@ pub async fn mainnet_core_admit(
             MainnetCoreAdmissionPurpose::CreateNewWallet => MainnetNodeAdmissionScope::NewWallet,
         };
         let result = (|| {
-            let client = candidate_rpc_client(&config, password.as_str())?;
+            let client = candidate_rpc_client(&app, &config, password.as_str())?;
             let status = checked_node_status(&client, config.clone())?;
             ensure_mainnet_core_ready_for_admission(status.initial_block_download)?;
             *state
@@ -1464,7 +1465,7 @@ pub(super) fn persist_mainnet_node_admission_for_new_profile(
         Ok(pending) => pending,
         Err(error) if error.code == "node_admission_required" => {
             let Some(pending) =
-                managed_mainnet_node_admission(MainnetNodeAdmissionScope::NewWallet)
+                managed_mainnet_node_admission(app, MainnetNodeAdmissionScope::NewWallet)
             else {
                 return Ok(None);
             };
@@ -1479,6 +1480,7 @@ pub(super) fn persist_mainnet_node_admission_for_new_profile(
         ));
     }
     let birthday_height = u32::try_from(checked_block_height(&candidate_rpc_client(
+        app,
         &pending.config,
         pending.password.as_str(),
     )?)?)
@@ -1500,7 +1502,7 @@ fn provision_managed_mainnet_node_if_missing(
         return Ok(false);
     }
     let Some(pending) =
-        managed_mainnet_node_admission(MainnetNodeAdmissionScope::ExistingWallet(destination))
+        managed_mainnet_node_admission(app, MainnetNodeAdmissionScope::ExistingWallet(destination))
     else {
         return Ok(false);
     };
@@ -1509,13 +1511,14 @@ fn provision_managed_mainnet_node_if_missing(
 }
 
 fn managed_mainnet_node_admission(
+    app: &AppHandle,
     scope: MainnetNodeAdmissionScope,
 ) -> Option<PendingMainnetNodeAdmission> {
     let managed = crate::managed_gateway::enroll().ok()?;
     if !crate::managed_gateway::is_managed_config(&managed.config) {
         return None;
     }
-    let client = candidate_rpc_client(&managed.config, managed.password.as_str()).ok()?;
+    let client = candidate_rpc_client(app, &managed.config, managed.password.as_str()).ok()?;
     let status = checked_node_status(&client, managed.config.clone()).ok()?;
     ensure_mainnet_core_ready_for_admission(status.initial_block_download).ok()?;
     ensure_remote_core_sync_capabilities(&client, true).ok()?;
@@ -1626,10 +1629,13 @@ pub async fn node_config_save(
 ) -> ApiResult<NodeStatusDto> {
     let credential = Zeroizing::new(credential);
     let password = Zeroizing::new(password);
+    let context = capture_unlocked_wallet_command_context(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         cancel_foreground_sync(&state)?;
-        let _operation = operation_guard(&state)?;
+        let _operation = wallet_unlock_operation_guard(&state, context, || {
+            recheck_unlocked_wallet_command_context(&app, &state, context)
+        })?;
         require_unlocked(&app, &state)?;
         #[cfg(mobile)]
         if matches!(
@@ -1664,10 +1670,14 @@ pub async fn node_config_save(
             _ => {}
         }
         let status = checked_node_status(
-            &candidate_rpc_client(&config, password.as_str())?,
+            &candidate_rpc_client(&app, &config, password.as_str())?,
             config.clone(),
         )?;
-        let wallet_id = selected_profile(&app)?.id;
+        validate_wallet_command_context(
+            context,
+            recheck_unlocked_wallet_command_context(&app, &state, context)?,
+        )?;
+        let wallet_id = context.wallet_id;
         if config.auth == RpcAuthMode::UserPass {
             let protected = Zeroizing::new(
                 serde_json::to_vec(&ProtectedNodeAuthRef {
@@ -1684,13 +1694,14 @@ pub async fn node_config_save(
                 node_auth_context(wallet_id),
             )
             .map_err(secure_store_error)?;
+            write_private_json(&node_config_path(&app)?, &config)?;
         } else {
-            let path = node_secret_path(&app)?;
-            if path.exists() {
-                fs::remove_file(path).map_err(internal)?;
-            }
+            local_core_auth::save_cookie_config(
+                &node_config_path(&app)?,
+                &node_secret_path(&app)?,
+                &config,
+            )?;
         }
-        write_private_json(&node_config_path(&app)?, &config)?;
         load_node_auth_session(&app, &state, credential.as_str())?;
         mark_selected_mainnet_node_verified(&app, &state)?;
         replace_public_network_status(&app, None, Some(status.blocks))?;
@@ -1718,11 +1729,15 @@ pub async fn network_setup_adopt(
     credential: String,
 ) -> ApiResult<NodeStatusDto> {
     let credential = Zeroizing::new(credential);
+    let context = capture_unlocked_wallet_command_context(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         cancel_foreground_sync(&state)?;
-        let _operation = operation_guard(&state)?;
+        let _operation = wallet_unlock_operation_guard(&state, context, || {
+            recheck_unlocked_wallet_command_context(&app, &state, context)
+        })?;
         let destination = require_unlocked(&app, &state)?;
+        validate_read_wallet(destination, context.wallet_id)?;
         let source = Uuid::parse_str(&source_wallet_id).map_err(|_| {
             api_error(
                 "wallet_not_found",
@@ -1764,7 +1779,7 @@ pub async fn network_setup_adopt(
         let sync_source = read_sync_source_for(&app, source)?;
         ensure_sync_source_supported_on_platform(&sync_source)?;
         let client = match config.auth {
-            RpcAuthMode::Cookie => candidate_rpc_client(&config, "")?,
+            RpcAuthMode::Cookie => candidate_rpc_client(&app, &config, "")?,
             RpcAuthMode::UserPass => {
                 let sessions = state.node_auth.lock().map_err(internal)?;
                 let session = sessions.get(&source).ok_or_else(|| {
@@ -1779,10 +1794,14 @@ pub async fn network_setup_adopt(
                         "The saved connection changed. Open its wallet and verify the node again.",
                     ));
                 }
-                candidate_rpc_client(&config, session.password.as_str())?
+                candidate_rpc_client(&app, &config, session.password.as_str())?
             }
         };
         let status = checked_node_status(&client, config.clone())?;
+        validate_wallet_command_context(
+            context,
+            recheck_unlocked_wallet_command_context(&app, &state, context)?,
+        )?;
 
         if config.auth == RpcAuthMode::UserPass {
             let protected = {
@@ -1809,13 +1828,14 @@ pub async fn network_setup_adopt(
                 node_auth_context(destination),
             )
             .map_err(secure_store_error)?;
+            write_private_json(&node_config_path_for(&app, destination)?, &config)?;
         } else {
-            let path = node_secret_path_for(&app, destination)?;
-            if path.exists() {
-                fs::remove_file(path).map_err(internal)?;
-            }
+            local_core_auth::save_cookie_config(
+                &node_config_path_for(&app, destination)?,
+                &node_secret_path_for(&app, destination)?,
+                &config,
+            )?;
         }
-        write_private_json(&node_config_path_for(&app, destination)?, &config)?;
         write_private_json(&sync_source_path_for(&app, destination)?, &sync_source)?;
         load_node_auth_session(&app, &state, credential.as_str())?;
         mark_selected_mainnet_node_verified(&app, &state)?;
@@ -1870,7 +1890,8 @@ pub(super) fn adopt_network_setup_for_new_profile(
     ensure_sync_source_supported_on_platform(&sync_source)?;
     let (password, status) = match config.auth {
         RpcAuthMode::Cookie => {
-            let status = checked_node_status(&candidate_rpc_client(&config, "")?, config.clone())?;
+            let status =
+                checked_node_status(&candidate_rpc_client(app, &config, "")?, config.clone())?;
             (None, status)
         }
         RpcAuthMode::UserPass => {
@@ -1891,7 +1912,7 @@ pub(super) fn adopt_network_setup_for_new_profile(
                 Zeroizing::new(session.password.to_string())
             };
             let status = checked_node_status(
-                &candidate_rpc_client(&config, password.as_str())?,
+                &candidate_rpc_client(app, &config, password.as_str())?,
                 config.clone(),
             )?;
             (Some(password), status)

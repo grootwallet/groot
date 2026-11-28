@@ -29,6 +29,8 @@ The released desktop baseline is [v5.3.0](https://github.com/grootwallet/groot/r
 
 ## Unavailable or experimental
 
+- macOS desktop Testnet4 This Mac supports native automatic local authentication under ADR 0125. It is limited to Core's standard cookie and loopback port 48332; custom locations, remote nodes and other platforms retain manual credentials. Saving still requires the wallet PIN/passphrase. This changes no persisted format or BIP support; exact-source checks/package acceptance remain distinct from physical certification.
+
 - Timelocked Recovery and Assisted recovery creation are disabled with **Coming soon**. Existing delayed-policy profiles remain compatible; native compiler/spend tests are not a release claim.
 - Decaying/expanding policies are experimental foundations, not supported creation paths.
 - Payjoin V2 recognizes requests and rejects unsupported fallback; sender/receiver sessions and transport are not implemented.

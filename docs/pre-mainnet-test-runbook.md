@@ -114,9 +114,9 @@ This is the next public-network rehearsal after the isolated Regtest stories pas
 
 4. Enter a wrong wallet passphrase once and require the stable invalid-credential message with the wallet still locked. Retry with the correct passphrase and require a successful unlock. Never record either value.
 
-5. Connect the already-synchronized local node using **This Mac**, RPC URL `http://127.0.0.1:48332`, username/password authentication, RPC username `groot-testnet4`, the existing RPC password, and the selected wallet's wallet passphrase. These are two different credentials. Require a successful exact-Testnet4 chain check and ensure raw JSON-RPC or transport errors never appear in the UI.
+5. On macOS, connect the already-synchronized standard local node using **This Mac → Automatic (this Mac)**, then enter only the selected wallet's PIN/passphrase and choose **Save & test** (ADR 0125). For a custom port/data directory or another platform, explicitly select username/password authentication and enter that Core's dedicated RPC credentials separately from the wallet credential. Require a successful exact-Testnet4 chain check and ensure raw JSON-RPC or transport errors never appear in the UI.
 
-6. Restart Groot and unlock the same wallet. Confirm the saved node route and RPC credentials decrypt from the portable wallet envelope, the node reconnects, and no Keychain prompt appears. Lock and unlock once more to exercise session cleanup.
+6. Restart Groot and unlock the same wallet. Confirm the saved route reconnects without a Keychain prompt. Automatic authentication reads Core's current native cookie; manual authentication decrypts the saved RPC credentials from the portable wallet envelope. Lock and unlock once more to exercise session cleanup.
 
 7. Generate a permanently labeled receive address, send a small disposable Testnet4 amount from an independent source, sync, and record only sanitized pass/fail evidence for mempool arrival, confirmation, balance, label, and activity persistence after restart.
 

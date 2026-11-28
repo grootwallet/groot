@@ -2,6 +2,8 @@
 
 Use this checklist with disposable Testnet4 bitcoin only. Record the desktop and iPhone commit shown in the build notes before starting. Never photograph recovery words or include wallet identifiers in a test report.
 
+For the current desktop-only owner pass, start with the [minimal Miniscript checklist](miniscript-desktop-quick-check.md). The detailed mobile and maturity sections below retain their own scope.
+
 ## Desktop candidate and preserved mobile preview
 
 [ADR 0124](../adr/0124-desktop-candidate-and-retired-network-options.md) blocks fresh phone enrollment in the current desktop 0.5.4 candidate. New desktop invitations and fresh phone-key creation must be unavailable. Section 1 below is retained for a future exact-source, compatible desktop/iPhone preview from `codex/mobile-pairing`; it does not apply to this desktop candidate. Record both commits and use only an explicitly accepted internal build. Sections 3–5 retain the desktop Testnet4/Regtest offline Miniscript scope.

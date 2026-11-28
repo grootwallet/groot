@@ -1,6 +1,6 @@
 import type { Locale } from './i18n';
 import type { MessageValues, Translation, CatalogSection } from './locales/types';
-import { settingsCopy } from './locales/settings';
+import { settingsCopy, localCoreErrorCopy } from './locales/settings';
 import { onboardingCopy } from './locales/onboarding';
 import { componentCopy } from './locales/components';
 import { walletCopy } from './locales/wallet';
@@ -1120,6 +1120,14 @@ export function localizedError(
   current: Locale,
   fallback = 'Something went wrong. Try again.'
 ): string {
+  if (
+    cause instanceof Error &&
+    'code' in cause &&
+    (cause.code === 'network_unavailable' || cause.code === 'invalid_node_config') &&
+    Object.hasOwn(localCoreErrorCopy, cause.message)
+  ) {
+    return translate(current, cause.message);
+  }
   if (current === 'en') {
     if (cause && typeof cause === 'object' && 'code' in cause) {
       if (cause.code === 'network_unavailable')

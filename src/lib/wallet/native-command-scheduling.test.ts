@@ -315,21 +315,69 @@ describe('native command scheduling', () => {
     }
   );
 
-  it('node saving cancels automatic sync before waiting for the wallet-operation lock', () => {
-    const source = commandSource(profileCommands, 'node_config_save');
-    expect(source.indexOf('cancel_foreground_sync(&state)?')).toBeGreaterThan(-1);
-    expect(source.indexOf('cancel_foreground_sync(&state)?')).toBeLessThan(
-      source.indexOf('operation_guard(&state)?')
+  it('wallet unlock guards validate the initiating context while holding the operation lock', () => {
+    const start = walletCore.indexOf('fn wallet_unlock_operation_guard');
+    expect(start).toBeGreaterThan(-1);
+    const guard = walletCore.slice(start, walletCore.indexOf('\n}', start) + 2);
+    expect(guard).toMatch(
+      /let guard = operation_guard\(state\)\?;[\s\S]*validate_wallet_command_context\(expected, current\(\)\?\)\?;[\s\S]*Ok\(guard\)/
     );
   });
 
-  it('network setup reuse cancels automatic sync before waiting for the wallet-operation lock', () => {
-    const source = commandSource(profileCommands, 'network_setup_adopt');
-    expect(source.indexOf('cancel_foreground_sync(&state)?')).toBeGreaterThan(-1);
-    expect(source.indexOf('cancel_foreground_sync(&state)?')).toBeLessThan(
-      source.indexOf('operation_guard(&state)?')
-    );
-  });
+  it.each([
+    ['node_config_save', ['verify_selected_credential(', 'candidate_rpc_client(']],
+    [
+      'network_setup_adopt',
+      [
+        'verify_selected_credential(',
+        'read_node_config_for(',
+        'read_sync_source_for(',
+        'candidate_rpc_client('
+      ]
+    ]
+  ] as const)(
+    '%s cancels sync and rechecks its initiating context before sensitive work and writes',
+    (command, sensitiveWork) => {
+      const source = commandSource(profileCommands, command);
+      const position = (marker: string, from = 0) => {
+        const index = source.indexOf(marker, from);
+        expect(index, `${command} must retain ${marker}`).toBeGreaterThan(-1);
+        return index;
+      };
+      const capture = position('let context = capture_unlocked_wallet_command_context(&app)?;');
+      const worker = position('tauri::async_runtime::spawn_blocking');
+      const cancel = position('cancel_foreground_sync(&state)?');
+      const guard = position('wallet_unlock_operation_guard(&state, context, || {');
+      const checked = position(
+        'recheck_unlocked_wallet_command_context(&app, &state, context)',
+        guard
+      );
+      const guardEnd = position('})?;', checked);
+      expect(capture).toBeLessThan(worker);
+      expect(worker).toBeLessThan(cancel);
+      expect(cancel).toBeLessThan(guard);
+      expect(guard).toBeLessThan(checked);
+      expect(guardEnd).toBeLessThan(position('require_unlocked(&app, &state)?;'));
+      for (const operation of sensitiveWork) expect(guardEnd).toBeLessThan(position(operation));
+
+      const healthCheck = position('let status = checked_node_status(');
+      const validate = position('validate_wallet_command_context(', guardEnd);
+      const rechecked = position(
+        'recheck_unlocked_wallet_command_context(&app, &state, context)?',
+        validate
+      );
+      const validationEnd = position(')?;', rechecked);
+      expect(guardEnd).toBeLessThan(healthCheck);
+      expect(healthCheck).toBeLessThan(validate);
+      expect(validate).toBeLessThan(rechecked);
+      for (const write of [
+        'secure_store::store(',
+        'write_private_json(',
+        'local_core_auth::save_cookie_config('
+      ])
+        expect(validationEnd).toBeLessThan(position(write));
+    }
+  );
 
   it('wallet switching cancels automatic sync before waiting for the wallet-operation lock', () => {
     const source = commandSource(profileCommands, 'wallet_select');

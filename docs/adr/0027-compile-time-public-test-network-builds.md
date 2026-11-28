@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-08-11
 
+The authentication clause is narrowly superseded by ADR 0125 for the standard local Testnet4 node on macOS desktop. Other public-network/platform authentication restrictions remain unchanged; later network-selection decisions retain their own scope.
+
 ## Context
 
 The browser presentation supported Regtest, Signet, and Testnet4, while the trusted Rust wallet was fixed to Regtest. Changing only an RPC URL would leave wallet metadata, backups, address validation, hardware-wallet chain selection, and transaction summaries on the wrong network. A runtime environment switch would also make a distributed binary's network identity harder to audit.
