@@ -105,6 +105,8 @@ mod proposal_review;
 use proposal_review::*;
 #[path = "wallet/activity.rs"]
 pub(crate) mod activity;
+#[path = "wallet/core_blocks.rs"]
+mod core_blocks;
 #[path = "wallet/local_core_auth.rs"]
 mod local_core_auth;
 
@@ -857,6 +859,7 @@ fn lock_wallet(state: &State<'_, AppState>, wallet_id: Uuid) -> ApiResult<()> {
 pub struct AppState {
     operations: Mutex<()>,
     metadata_operations: Mutex<()>,
+    payment_draft_operations: Arc<tauri::async_runtime::Mutex<()>>,
     wallet_command_epoch: Mutex<Uuid>,
     fee_estimate_request: Mutex<()>,
     foreground_sync: Mutex<Option<ActiveForegroundSync>>,
@@ -3861,6 +3864,29 @@ impl CancellableCoreClient<'_> {
 }
 
 impl RpcApi for CancellableCoreClient<'_> {
+    fn get_block(&self, hash: &BlockHash) -> Result<bdk_wallet::bitcoin::Block, CoreRpcError> {
+        let cancelled = || {
+            CoreRpcError::Io(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Wallet scan cancelled",
+            ))
+        };
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        let block = self.client.get_block(hash)?;
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        core_blocks::validate_fetched_body(&block, *hash).map_err(|_| {
+            CoreRpcError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Bitcoin Core returned an invalid block body.",
+            ))
+        })?;
+        Ok(block)
+    }
+
     fn call<T: for<'de> Deserialize<'de>>(
         &self,
         command: &str,
@@ -4166,23 +4192,7 @@ fn normalize_label_text(label: &str) -> String {
     label.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn label_has_unsafe_formatting(label: &str) -> bool {
-    label.chars().any(|character| {
-        character.is_control()
-            || matches!(
-                character,
-                '\u{00ad}'
-                    | '\u{034f}'
-                    | '\u{061c}'
-                    | '\u{180e}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
-                    | '\u{fff9}'..='\u{fffb}'
-            )
-    })
-}
+pub(crate) use crate::label_format::label_has_unsafe_formatting;
 
 // Keep the v0.5.0 predicate above stable for compatibility checks that also run
 // while opening already-persisted signer metadata. New and imported labels use
@@ -5137,11 +5147,21 @@ fn reject_usb_cosigners_for_delayed_policy(cosigners: &[CosignerInput]) -> ApiRe
 }
 
 fn delayed_policy_context(wallet: &MultisigWalletDto) -> ApiResult<Option<DelayedPolicyContext>> {
+    let policy = MultisigOperationPolicy::new(wallet);
+    delayed_policy_context_with_policy(&policy)
+}
+
+fn delayed_policy_context_with_policy(
+    policy: &MultisigOperationPolicy<'_>,
+) -> ApiResult<Option<DelayedPolicyContext>> {
+    let wallet = policy.metadata();
     let Some(template) = wallet.recovery_template.as_ref() else {
         return Ok(None);
     };
-    let analysis = verified_analysis(wallet)?;
-    let paths = policy_path_definitions(wallet, &analysis)?;
+    let analysis = policy
+        .analysis()?
+        .ok_or_else(|| internal("Missing delayed policy analysis"))?;
+    let paths = policy_path_definitions(wallet, analysis)?;
     let delay_blocks = paths
         .iter()
         .find(|path| path.available_after_blocks > 0)
@@ -5380,11 +5400,22 @@ fn signer_fingerprints_for_ids(
     Ok((fingerprints, fingerprint_strings))
 }
 
+#[cfg(test)]
 fn proposal_signing_context(
     db: &Connection,
     metadata: &MultisigWalletDto,
     proposal_id: &str,
 ) -> ApiResult<ProposalSigningContext> {
+    let policy = MultisigOperationPolicy::new(metadata);
+    proposal_signing_context_with_policy(db, &policy, proposal_id)
+}
+
+fn proposal_signing_context_with_policy(
+    db: &Connection,
+    policy: &MultisigOperationPolicy<'_>,
+    proposal_id: &str,
+) -> ApiResult<ProposalSigningContext> {
+    let metadata = policy.metadata();
     let stored = db
         .query_row(
             "SELECT spend_path FROM groot_proposal_spend_paths WHERE proposal_id = ?1",
@@ -5431,7 +5462,9 @@ fn proposal_signing_context(
             "This advanced policy is not available in the transaction coordinator.",
         ));
     }
-    let analysis = verified_analysis(metadata)?;
+    let analysis = policy
+        .analysis()?
+        .ok_or_else(|| internal("Missing verified policy analysis"))?;
     let path_index = if spend_path == ProposalSpendPath::Delayed && analysis.paths.len() == 2 {
         1
     } else if spend_path == ProposalSpendPath::Delayed {
@@ -5443,7 +5476,7 @@ fn proposal_signing_context(
             )
             .map_err(internal)?;
         let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
-        selected_delayed_index(&analysis, &psbt)?
+        selected_delayed_index(analysis, &psbt)?
     } else {
         0
     };
@@ -5466,7 +5499,7 @@ fn proposal_signing_context(
         fingerprint_strings,
         required,
         path_index: Some(path_index),
-        policy_analysis: Some(analysis),
+        policy_analysis: Some(analysis.clone()),
     })
 }
 
@@ -5555,12 +5588,24 @@ type StoredProposalRow = (
     Option<i64>,
 );
 
+#[cfg(test)]
 fn proposal_dto(
     row: StoredProposalRow,
     metadata: &MultisigWalletDto,
     wallet: &Wallet,
     db: &Connection,
 ) -> ApiResult<MultisigProposalDto> {
+    let policy = MultisigOperationPolicy::new(metadata);
+    proposal_dto_with_policy(row, &policy, wallet, db)
+}
+
+fn proposal_dto_with_policy(
+    row: StoredProposalRow,
+    policy: &MultisigOperationPolicy<'_>,
+    wallet: &Wallet,
+    db: &Connection,
+) -> ApiResult<MultisigProposalDto> {
+    let metadata = policy.metadata();
     let (
         proposal_id,
         recipient,
@@ -5576,7 +5621,7 @@ fn proposal_dto(
     ) = row;
     let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
     validate_proposal_fee(&psbt, fee)?;
-    let signing = proposal_signing_context(db, metadata, &proposal_id)?;
+    let signing = proposal_signing_context_with_policy(db, policy, &proposal_id)?;
     let mut progress = signature_progress(&psbt, &signing.fingerprints, signing.required)
         .map_err(proposal_api_error)?;
     let spending_path_details = if let Some(index) = signing.path_index {
@@ -5818,13 +5863,22 @@ fn load_multisig_proposal(
     metadata: &MultisigWalletDto,
     proposal_id: &str,
 ) -> ApiResult<MultisigProposalDto> {
+    let policy = MultisigOperationPolicy::new(metadata);
+    load_multisig_proposal_with_policy(db, &policy, proposal_id)
+}
+
+fn load_multisig_proposal_with_policy(
+    db: &mut Connection,
+    policy: &MultisigOperationPolicy<'_>,
+    proposal_id: &str,
+) -> ApiResult<MultisigProposalDto> {
     let wallet = load_wallet(db)?;
     let row = db.query_row(
         "SELECT proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at, selection_strategy, fee_difference_vs_private FROM groot_proposals WHERE proposal_id = ?1 AND status IN ('collecting','ready')",
         params![proposal_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)),
     ).map_err(|_| api_error("proposal_not_found", "Payment proposal was not found or is no longer active."))?;
-    proposal_dto(row, metadata, &wallet, db)
+    proposal_dto_with_policy(row, policy, &wallet, db)
 }
 
 fn persist_proposal(
@@ -6101,6 +6155,7 @@ fn commit_multisig_broadcast(
 fn apply_replacement_history(
     db: &Connection,
     transactions: &mut Vec<TransactionDto>,
+    provenance_context: &label_provenance::SummaryContext,
 ) -> ApiResult<()> {
     let mut statement = db
         .prepare(
@@ -6156,10 +6211,18 @@ fn apply_replacement_history(
         .map_err(internal)?;
 
     for mut replacement in replacements {
-        replacement.intent_label =
-            label_provenance::payment_label_for_txid(db, &replacement.id).map_err(internal)?;
-        replacement.provenance =
-            label_provenance::transaction_funding_summary(db, &replacement.id).map_err(internal)?;
+        replacement.intent_label = label_provenance::payment_label_for_txid_with_context(
+            db,
+            &replacement.id,
+            provenance_context,
+        )
+        .map_err(internal)?;
+        replacement.provenance = label_provenance::transaction_funding_summary_with_context(
+            db,
+            &replacement.id,
+            provenance_context,
+        )
+        .map_err(internal)?;
         let original_txid = replacement.id.clone();
         let replacement_txid = replacement.replaced_by.clone();
         let original_position = transactions
@@ -6839,54 +6902,20 @@ fn sync_wallet_with_core(
         )?
     };
     if let Some(plan) = block_plan {
-        let mut matched_blocks = Vec::with_capacity(plan.matched_blocks.len());
-        let expected_transactions = plan.expected_transactions;
-        let last_active_indices = plan.last_active_indices;
-        for (height, expected_hash, expected_previous_hash) in plan.matched_blocks {
-            ensure_foreground_sync_not_cancelled(cancel)?;
-            let block =
-                retry_transient_core_rpc(|| rpc.get_block(&expected_hash), std::thread::sleep)?;
-            if block.block_hash() != expected_hash
-                || block.header.prev_blockhash != expected_previous_hash
-            {
-                return Err(internal(
-                    "Bitcoin Core returned a block outside the verified compact-filter chain.",
-                ));
-            }
-            if let Some(expected) = expected_transactions.get(&height) {
-                let observed = block
-                    .txdata
-                    .iter()
-                    .map(Transaction::compute_txid)
-                    .collect::<HashSet<_>>();
-                if !expected.is_subset(&observed) {
-                    return Err(internal(
-                        "The managed history index returned a transaction outside its Bitcoin Core block.",
-                    ));
-                }
-            }
-            matched_blocks.push((height, block));
-        }
-        ensure_foreground_sync_not_cancelled(cancel)?;
-        let active_target = retry_transient_core_rpc(
-            || rpc.get_block_hash(u64::from(target_height)),
-            std::thread::sleep,
+        core_blocks::apply_plan(
+            &mut wallet,
+            plan,
+            target_height,
+            |hash| retry_transient_core_rpc(|| rpc.get_block(&hash), std::thread::sleep),
+            |height| {
+                retry_transient_core_rpc(
+                    || rpc.get_block_hash(u64::from(height)),
+                    std::thread::sleep,
+                )
+            },
+            || ensure_foreground_sync_not_cancelled(cancel),
+            core_blocks::ScanPurpose::Refresh,
         )?;
-        if active_target != plan.checkpoint.hash() {
-            return Err(internal(
-                "Bitcoin Core changed chains during refresh. Refresh the wallet again.",
-            ));
-        }
-        wallet
-            .apply_update(Update {
-                chain: Some(plan.checkpoint),
-                last_active_indices,
-                ..Default::default()
-            })
-            .map_err(internal)?;
-        for (height, block) in matched_blocks {
-            wallet.apply_block(&block, height).map_err(internal)?;
-        }
     } else {
         let block_client = CancellableCoreClient {
             client: rpc.as_ref(),
@@ -6960,6 +6989,9 @@ fn sync_wallet_with_core(
         wallet.apply_unconfirmed_txs(mempool.update);
         observed
     };
+    core_blocks::ensure_active_checkpoint(&wallet.latest_checkpoint(), |height| {
+        retry_transient_core_rpc(|| rpc.get_block_hash(u64::from(height)), std::thread::sleep)
+    })?;
     update_core_sync_status(
         &state.sync_status,
         start_height,
@@ -7099,45 +7131,21 @@ fn full_rescan_loaded_wallet(
             ),
         }
         .map_err(recovery_scan_error)?;
-        let mut matched_blocks = Vec::with_capacity(plan.matched_blocks.len());
-        let expected_transactions = plan.expected_transactions;
-        let last_active_indices = plan.last_active_indices;
-        for (height, expected_hash, expected_previous_hash) in plan.matched_blocks {
-            ensure_foreground_sync_not_cancelled(Some(cancel)).map_err(recovery_scan_error)?;
-            let block =
-                retry_transient_core_rpc(|| rpc.get_block(&expected_hash), std::thread::sleep)?;
-            ensure_foreground_sync_not_cancelled(Some(cancel)).map_err(recovery_scan_error)?;
-            if block.block_hash() != expected_hash
-                || block.header.prev_blockhash != expected_previous_hash
-            {
-                return Err(internal(
-                    "Bitcoin Core returned a block outside the verified recovery-scan range.",
-                ));
-            }
-            if let Some(expected) = expected_transactions.get(&height) {
-                let observed = block
-                    .txdata
-                    .iter()
-                    .map(Transaction::compute_txid)
-                    .collect::<HashSet<_>>();
-                if !expected.is_subset(&observed) {
-                    return Err(internal(
-                        "The managed history index returned a transaction outside its Bitcoin Core block.",
-                    ));
-                }
-            }
-            matched_blocks.push((height, block));
-        }
-        wallet
-            .apply_update(Update {
-                chain: Some(plan.checkpoint),
-                last_active_indices,
-                ..Default::default()
-            })
-            .map_err(internal)?;
-        for (height, block) in matched_blocks {
-            wallet.apply_block(&block, height).map_err(internal)?;
-        }
+        core_blocks::apply_plan(
+            wallet,
+            plan,
+            target_height,
+            |hash| retry_transient_core_rpc(|| rpc.get_block(&hash), std::thread::sleep),
+            |height| {
+                retry_transient_core_rpc(
+                    || rpc.get_block_hash(u64::from(height)),
+                    std::thread::sleep,
+                )
+            },
+            || ensure_foreground_sync_not_cancelled(Some(cancel)),
+            core_blocks::ScanPurpose::Recovery,
+        )
+        .map_err(recovery_scan_error)?;
         let expected_mempool = wallet
             .transactions()
             .filter(|tx| tx.chain_position.is_unconfirmed())
@@ -7145,6 +7153,10 @@ fn full_rescan_loaded_wallet(
             .collect::<Vec<_>>();
         sync_remote_core_mempool(rpc.as_ref(), wallet, &expected_mempool, Some(cancel))
             .map_err(recovery_scan_error)?;
+        core_blocks::ensure_active_checkpoint(&wallet.latest_checkpoint(), |height| {
+            retry_transient_core_rpc(|| rpc.get_block_hash(u64::from(height)), std::thread::sleep)
+        })
+        .map_err(recovery_scan_error)?;
         if cancel.load(Ordering::Acquire) {
             return Err(api_error(
                 "scan_cancelled",
@@ -7223,6 +7235,11 @@ fn full_rescan_loaded_wallet(
     let mempool = mempool_result?;
     wallet.apply_evicted_txs(mempool.evicted);
     wallet.apply_unconfirmed_txs(mempool.update);
+    core_blocks::ensure_active_checkpoint(&wallet.latest_checkpoint(), |height| {
+        retry_transient_core_rpc(|| rpc.get_block_hash(u64::from(height)), std::thread::sleep)
+    })
+    .map_err(recovery_scan_error)?;
+    ensure_foreground_sync_not_cancelled(Some(cancel)).map_err(recovery_scan_error)?;
     wallet.persist(db).map_err(internal)?;
     mark_observed_addresses(wallet, db)?;
     Ok(client.observed_mempool_snapshot().unwrap_or_default())
@@ -7265,6 +7282,7 @@ fn confirmations(
     }
 }
 
+#[cfg(test)]
 fn transaction_observed_at(db: &Connection, txid: &str) -> ApiResult<Option<u64>> {
     db.query_row(
         "SELECT MIN(created_at) FROM groot_notifications
@@ -7275,6 +7293,7 @@ fn transaction_observed_at(db: &Connection, txid: &str) -> ApiResult<Option<u64>
     .map_err(internal)
 }
 
+#[cfg(test)]
 fn address_metadata(db: &Connection, index: u32) -> Option<(String, String)> {
     db.query_row(
         "SELECT address, label FROM groot_addresses WHERE idx = ?1",
@@ -7286,28 +7305,21 @@ fn address_metadata(db: &Connection, index: u32) -> Option<(String, String)> {
 
 fn tx_counterparty(
     wallet: &Wallet,
-    db: &Connection,
+    context: &activity::ReadContext<'_>,
     tx: &bdk_wallet::bitcoin::Transaction,
     received: bool,
 ) -> (Option<String>, String) {
     let txid = tx.compute_txid().to_string();
     let outgoing_label = (!received)
-        .then(|| {
-            db.query_row(
-                "SELECT label FROM groot_proposals WHERE txid = ?1 AND status = 'broadcast'",
-                params![txid],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        })
+        .then(|| context.broadcast_label(&txid))
         .flatten();
     if received {
         for output in &tx.output {
             if let Some((keychain, index)) = wallet.derivation_of_spk(output.script_pubkey.clone())
             {
                 if keychain == KeychainKind::External {
-                    if let Some(metadata) = address_metadata(db, index) {
-                        return (Some(metadata.0), metadata.1);
+                    if let Some(metadata) = context.address_metadata(index) {
+                        return (Some(metadata.0.clone()), metadata.1.clone());
                     }
                 }
             }
@@ -7321,9 +7333,7 @@ fn tx_counterparty(
                 if let Ok(address) = Address::from_script(&output.script_pubkey, network()) {
                     return (
                         Some(address.to_string()),
-                        outgoing_label
-                            .clone()
-                            .unwrap_or_else(|| "Sent payment".to_owned()),
+                        outgoing_label.unwrap_or("Sent payment").to_owned(),
                     );
                 }
             }
@@ -7334,7 +7344,7 @@ fn tx_counterparty(
         if received {
             "Received".to_owned()
         } else {
-            outgoing_label.unwrap_or_else(|| "Sent payment".to_owned())
+            outgoing_label.unwrap_or("Sent payment").to_owned()
         },
     )
 }
@@ -7555,7 +7565,9 @@ fn snapshot_for_view(
         address_rows(db, multisig)?
     };
 
-    let transactions = activity::transactions_from(wallet, db, &provenance_context)?;
+    let read_context = activity::ReadContext::load(wallet, db)?;
+    let transactions =
+        activity::transactions_with_context(wallet, db, &provenance_context, &read_context)?;
 
     let mut utxos = Vec::new();
     let frozen = {
@@ -7575,8 +7587,9 @@ fn snapshot_for_view(
             .map(|address| address.to_string())
             .unwrap_or_else(|_| "Unknown".to_owned());
         let label = if output.keychain == KeychainKind::External {
-            address_metadata(db, output.derivation_index)
-                .map(|(_, label)| label)
+            read_context
+                .address_metadata(output.derivation_index)
+                .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| "Received".to_owned())
         } else {
             "Change".to_owned()

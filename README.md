@@ -44,9 +44,9 @@ Run `pnpm validate` before handoff. Rust changes also require strict formatting,
 | Code boundaries and contribution rules  | [Architecture](docs/architecture.md) · [AGENTS.md](AGENTS.md)                                                      |
 | UI behavior and reusable components     | [Flows](docs/flows.md) · [Design system](docs/design-system.md)                                                    |
 | Security and release evidence           | [Security](SECURITY.md) · [Mainnet checklist](docs/mainnet-release-checklist.md)                                   |
-| Standards and future work               | [BIP support](docs/bip-support.md) · [Roadmap](docs/roadmap.md) · [Code cleanup plan](docs/engineering-roadmap.md) |
+| Standards and future work               | [BIP support](docs/bip-support.md) · [Roadmap](docs/roadmap.md) · [Maintenance order](docs/engineering-roadmap.md) |
 
-Historical decisions live in [ADRs](docs/adr/). Read relevant decisions, not the entire archive. Exact-device certification and dated security/release records are evidence, not current feature specifications.
+Historical decisions live in [ADRs](docs/adr/); prior audits and candidate/device records are indexed in [history](docs/history.md). Read relevant decisions, not the entire archive. Exact-device certification and dated security/release records are evidence, not current feature specifications.
 
 ## License and repository boundary
 

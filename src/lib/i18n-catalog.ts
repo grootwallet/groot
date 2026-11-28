@@ -537,6 +537,14 @@ export const copyCatalog = {
     fr: 'Impossible d’enregistrer le brouillon de paiement',
     es: 'No se pudo guardar el borrador de pago'
   },
+  'Could not discard payment draft': {
+    fr: 'Impossible de supprimer le brouillon de paiement',
+    es: 'No se pudo descartar el borrador de pago'
+  },
+  'Saving payment draft…': {
+    fr: 'Enregistrement du brouillon de paiement…',
+    es: 'Guardando el borrador de pago…'
+  },
   'Could not show saved PSBT': {
     fr: 'Impossible d’afficher la PSBT enregistrée',
     es: 'No se pudo mostrar la PSBT guardada'

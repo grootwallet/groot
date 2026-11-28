@@ -131,8 +131,10 @@
   import { useWalletShellContext } from '$lib/wallet/shell-context';
 
   import { requestAccelerationQuote } from '$lib/wallet/acceleration-quotes';
+  import { createSendOperations } from '$lib/wallet/send-operations';
 
   const walletShell = useWalletShellContext();
+  const sendOperations = createSendOperations(walletService, () => walletShell.selectedWalletId());
   const initialAcceleration: { txid: string; method: 'rbf' | 'cpfp' } | null = (() => {
     const method = page.url.searchParams.get('accelerate');
     const txid = page.url.searchParams.get('txid');
@@ -244,6 +246,7 @@
   let draftWalletId = '';
   let restoredPaymentDraft = false;
   let hasPaymentDraft = $state(false);
+  let savingDraft = $state(false);
   let discardDraftOpen = $state(false);
   let discardingDraft = $state(false);
   let discardDraftError = $state('');
@@ -476,11 +479,12 @@
   let walletLoading = $state(true);
   let walletLoadError = $state('');
   onDestroy(() => {
+    if (!suppressDraftSave && !savingDraft) void saveCurrentDraft();
+    sendOperations.dispose();
     walletLoadActive = false;
     accelerationQuoteRevision += 1;
     if (accelerationQuoteTimer) clearTimeout(accelerationQuoteTimer);
     if (maxSpendFeeTimer) clearTimeout(maxSpendFeeTimer);
-    if (!suppressDraftSave) void saveCurrentDraft();
     hardwareScanGeneration += 1;
     pin = '';
     imported = '';
@@ -547,17 +551,17 @@
     const feeChoice = feeChoiceRevision;
     feeLoading = true;
     feeEstimateError = '';
-    try {
-      const next = await walletService.estimateFees();
-      if (!current()) return;
-      estimates = next;
+    const result = await sendOperations.estimateFees(current);
+    if (!result) return;
+    feeLoading = false;
+    if (result.status === 'ready') {
+      estimates = result.value;
       if (!restoredPaymentDraft && feeChoice === feeChoiceRevision) {
         selectedRate = Number(estimates.standard);
       }
-    } catch (cause) {
-      if (!current()) return;
+    } else {
       feeEstimateError = localizedError(
-        cause,
+        result.cause,
         $locale,
         'Bitcoin Core fee estimates are unavailable.'
       );
@@ -566,8 +570,6 @@
         description: feeEstimateError,
         tone: 'danger'
       });
-    } finally {
-      if (current()) feeLoading = false;
     }
   }
   async function loadWallet() {
@@ -700,7 +702,7 @@
       }
       if (!acceleratedEntry) {
         if (active) {
-          if (draftWalletId) await walletService.clearPaymentDraft();
+          if (draftWalletId) await walletService.clearPaymentDraft(draftWalletId);
           if (!current()) return;
           proposal = active;
           address = active.recipient;
@@ -721,7 +723,7 @@
         markAccelerationConfirmed();
       }
       if (!proposal && !renewalMode && !delayedSpendMode && !accelerationRequest && draftWalletId) {
-        const savedDraft = await walletService.paymentDraft();
+        const savedDraft = await walletService.paymentDraft(draftWalletId);
         if (!current()) return;
         if (savedDraft?.kind === 'multisig') {
           restoredPaymentDraft = true;
@@ -790,17 +792,29 @@
     continueToAmount();
   }
   async function continueToAmount() {
-    if (!intentValid) return;
+    if (
+      !intentValid ||
+      savingDraft ||
+      suppressDraftSave ||
+      proposal ||
+      renewalMode ||
+      delayedSpendMode ||
+      walletLoading ||
+      walletLoadError ||
+      !draftWalletId
+    )
+      return;
+    savingDraft = true;
     error = '';
     selectedLabels = submissionLabels;
     label = '';
-    draftStep = 2;
-    try {
-      await saveCurrentDraft();
-    } catch (cause) {
-      draftStep = 1;
-      error = localizedError(cause, $locale, 'Could not save payment draft.');
-    }
+    const result = await saveCurrentDraft(2);
+    if (!result) return;
+    savingDraft = false;
+    if (result?.status === 'failed') {
+      error = localizedError(result.cause, $locale, 'Could not save payment draft.');
+      toast({ title: 'Could not save payment draft', description: error, tone: 'danger' });
+    } else draftStep = 2;
   }
   async function receivePaymentRequest(value: string) {
     paymentScanError = '';
@@ -856,7 +870,7 @@
       );
     }
   }
-  async function saveCurrentDraft() {
+  async function saveCurrentDraft(stage: 1 | 2 = draftStep) {
     if (
       walletLoading ||
       walletLoadError ||
@@ -869,27 +883,31 @@
       submissionLabels.length === 0
     )
       return;
-    await walletService.savePaymentDraft({
+    const result = await sendOperations.saveDraft({
       kind: 'multisig',
       walletId: draftWalletId,
       address,
       labels: [...submissionLabels],
       amount,
-      stage: draftStep,
+      stage,
       selectedCoins: [...selectedCoins],
       automaticStrategy,
       selectedRate: selectedRateNumber
     });
-    hasPaymentDraft = true;
+    if (result?.status === 'ready') hasPaymentDraft = true;
+    return result;
   }
 
   async function confirmDiscardPaymentDraft() {
-    if (!hasPaymentDraft || proposal || discardingDraft) return;
+    if (!hasPaymentDraft || proposal || discardingDraft || savingDraft || !draftWalletId) return;
     discardingDraft = true;
     discardDraftError = '';
-    try {
-      await walletService.clearPaymentDraft();
-      suppressDraftSave = true;
+    // Leaving while this request is pending must not save the discarded draft again.
+    suppressDraftSave = true;
+    const result = await sendOperations.discardDraft(draftWalletId);
+    if (!result) return;
+    discardingDraft = false;
+    if (result.status === 'ready') {
       hasPaymentDraft = false;
       discardDraftOpen = false;
       toast({
@@ -900,16 +918,29 @@
         ),
         tone: 'success'
       });
-      await goto('/');
-    } catch (cause) {
+      try {
+        await goto('/');
+      } catch (cause) {
+        if (walletLoadActive && draftWalletId === walletShell.selectedWalletId()) {
+          toast({
+            title: 'Could not open wallet',
+            description: localizedError(cause, $locale),
+            tone: 'danger'
+          });
+        }
+      }
+    } else {
       suppressDraftSave = false;
       discardDraftError = localizedError(
-        cause,
+        result.cause,
         $locale,
         'The payment draft could not be discarded.'
       );
-    } finally {
-      discardingDraft = false;
+      toast({
+        title: 'Could not discard payment draft',
+        description: discardDraftError,
+        tone: 'danger'
+      });
     }
   }
   async function prepare() {
@@ -925,7 +956,7 @@
         selection
       );
       if (draftWalletId) {
-        await walletService.clearPaymentDraft();
+        await walletService.clearPaymentDraft(draftWalletId);
         hasPaymentDraft = false;
       }
     } catch (cause) {
@@ -1866,6 +1897,7 @@
       {#if hasPaymentDraft && !proposal && !renewalMode && !delayedSpendMode && !accelerationRequest}<Button
           variant="ghost-danger"
           size="small"
+          disabled={savingDraft}
           onclick={() => {
             discardDraftError = '';
             discardDraftOpen = true;
@@ -2464,45 +2496,54 @@
             <div class="send-stage-heading compact">
               <h2>{translate($locale, 'What is this payment for?')}</h2>
             </div>
-            {@render labelTokenPicker(
-              'multisig-send-label-input',
-              translate($locale, 'Payment label'),
-              translate($locale, 'e.g. Pay Alex')
-            )}
-            <div class="field">
-              <span>{translate($locale, 'Bitcoin address')}</span>
-              <div class="address-input-control">
-                <input
-                  aria-label={translate($locale, 'Bitcoin address')}
-                  autocapitalize="none"
-                  autocorrect="off"
-                  spellcheck={false}
-                  bind:value={address}
-                  oninput={() => {
-                    clearDraftError();
-                    paymentRequestNotice = '';
-                  }}
-                  onkeydown={submitIntentOnEnter}
-                  placeholder="{addressPrefixForNetwork(defaultConfig.network)}q…"
-                /><button
-                  type="button"
-                  aria-label={translate($locale, 'Scan Bitcoin payment QR')}
-                  title={translate($locale, 'Scan Bitcoin payment QR')}
-                  onclick={() => {
-                    paymentScanError = '';
-                    paymentScanOpen = true;
-                  }}><QrCode size={19} /></button
-                >
+            <fieldset disabled={savingDraft} style="display: contents">
+              {@render labelTokenPicker(
+                'multisig-send-label-input',
+                translate($locale, 'Payment label'),
+                translate($locale, 'e.g. Pay Alex')
+              )}
+              <div class="field">
+                <span>{translate($locale, 'Bitcoin address')}</span>
+                <div class="address-input-control">
+                  <input
+                    aria-label={translate($locale, 'Bitcoin address')}
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck={false}
+                    bind:value={address}
+                    oninput={() => {
+                      clearDraftError();
+                      paymentRequestNotice = '';
+                    }}
+                    onkeydown={submitIntentOnEnter}
+                    placeholder="{addressPrefixForNetwork(defaultConfig.network)}q…"
+                  /><button
+                    type="button"
+                    aria-label={translate($locale, 'Scan Bitcoin payment QR')}
+                    title={translate($locale, 'Scan Bitcoin payment QR')}
+                    onclick={() => {
+                      paymentScanError = '';
+                      paymentScanOpen = true;
+                    }}><QrCode size={19} /></button
+                  >
+                </div>
+                {#if address && !addressValid}<em
+                    >{translate($locale, 'Enter a valid')}
+                    {networkName(defaultConfig.network)}
+                    {translate($locale, 'address')}</em
+                  >{/if}{#if paymentRequestNotice}<small
+                    class="payment-request-result"
+                    role="status">{paymentRequestNotice}</small
+                  >{/if}
               </div>
-              {#if address && !addressValid}<em
-                  >{translate($locale, 'Enter a valid')}
-                  {networkName(defaultConfig.network)}
-                  {translate($locale, 'address')}</em
-                >{/if}{#if paymentRequestNotice}<small class="payment-request-result" role="status"
-                  >{paymentRequestNotice}</small
-                >{/if}
-            </div>
-            <Button type="submit" size="large" class="full" disabled={!intentValid}
+            </fieldset>
+            <Button
+              type="submit"
+              size="large"
+              class="full"
+              disabled={!intentValid}
+              loading={savingDraft}
+              loadingLabel={translate($locale, 'Saving payment draft…')}
               >{translate($locale, 'Continue to amount')}</Button
             >
             {#if error}<WarningNotice

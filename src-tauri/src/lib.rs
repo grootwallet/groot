@@ -1,36 +1,59 @@
+#[cfg(feature = "app-runtime")]
 use serde::Serialize;
+#[cfg(feature = "app-runtime")]
 use tauri::Manager as _;
-#[cfg(desktop)]
+#[cfg(all(feature = "app-runtime", desktop))]
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
 
+#[cfg(feature = "app-runtime")]
 mod auth;
 pub mod bsms;
 mod build_network;
 pub mod coordination;
 pub mod coordination_transport;
+#[cfg(feature = "app-runtime")]
 mod direct_rpc;
+#[cfg(any(feature = "app-runtime", test))]
 mod durable_file;
+#[cfg(feature = "app-runtime")]
 pub mod external_signer;
+#[cfg(feature = "app-runtime")]
 mod hardware;
+mod label_format;
+#[cfg(feature = "app-runtime")]
 mod label_provenance;
+#[cfg(feature = "app-runtime")]
 mod managed_gateway;
 mod multisig;
+#[cfg(feature = "app-runtime")]
 mod native_backup;
+#[cfg(feature = "app-runtime")]
 pub mod network;
+#[cfg(feature = "app-runtime")]
 mod notifications;
+#[cfg(feature = "app-runtime")]
 mod payjoin_support;
+#[cfg(feature = "app-runtime")]
 mod privacy_selection;
+#[cfg(feature = "app-runtime")]
 mod process_lock;
 pub mod proposal;
 pub mod recovery;
+#[cfg(feature = "app-runtime")]
 pub mod registry;
+#[cfg(feature = "app-runtime")]
 mod release_policy;
+#[cfg(feature = "app-runtime")]
 mod secure_store;
+#[cfg(feature = "app-runtime")]
 mod session;
+#[cfg(feature = "app-runtime")]
 mod updates;
 pub mod ur_transport;
+#[cfg(feature = "app-runtime")]
 mod wallet;
 
+#[cfg(feature = "app-runtime")]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimePlatformDto {
@@ -42,12 +65,14 @@ struct RuntimePlatformDto {
     commit: &'static str,
 }
 
+#[cfg(feature = "app-runtime")]
 #[derive(Debug, Serialize)]
 struct NetworkSelectionApiError {
     code: &'static str,
     message: String,
 }
 
+#[cfg(feature = "app-runtime")]
 fn network_selection_api_error(
     error: build_network::NetworkSelectionError,
 ) -> NetworkSelectionApiError {
@@ -57,6 +82,7 @@ fn network_selection_api_error(
     }
 }
 
+#[cfg(feature = "app-runtime")]
 fn initialize_network(app: &tauri::AppHandle) -> Result<(), build_network::NetworkSelectionError> {
     if !build_network::switching_enabled()
         || std::env::var_os("GROOT_REGTEST_APP_DATA_DIR").is_some()
@@ -73,6 +99,7 @@ fn initialize_network(app: &tauri::AppHandle) -> Result<(), build_network::Netwo
     build_network::activate_selection(&root)
 }
 
+#[cfg(feature = "app-runtime")]
 #[tauri::command]
 fn bitcoin_network_switch(
     app: tauri::AppHandle,
@@ -104,6 +131,7 @@ fn bitcoin_network_switch(
     Ok(())
 }
 
+#[cfg(feature = "app-runtime")]
 #[tauri::command]
 fn runtime_platform() -> RuntimePlatformDto {
     let platform = if cfg!(target_os = "ios") {
@@ -127,7 +155,7 @@ fn runtime_platform() -> RuntimePlatformDto {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(all(feature = "app-runtime", desktop))]
 fn present_already_running_dialog(app: &tauri::AppHandle) {
     let handle = app.clone();
     app.dialog()
@@ -138,6 +166,7 @@ fn present_already_running_dialog(app: &tauri::AppHandle) {
         .show(move |_| handle.exit(0));
 }
 
+#[cfg(feature = "app-runtime")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -145,7 +174,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            #[cfg(desktop)]
+            #[cfg(all(feature = "app-runtime", desktop))]
             if let Some(window) = app.get_webview_window("main") {
                 window.hide()?;
             }
@@ -153,7 +182,7 @@ pub fn run() {
             let lock = match process_lock::ProcessLock::acquire_for_app(app.handle()) {
                 Ok(lock) => lock,
                 Err(process_lock::ProcessLockError::AlreadyRunning) => {
-                    #[cfg(desktop)]
+                    #[cfg(all(feature = "app-runtime", desktop))]
                     {
                         present_already_running_dialog(app.handle());
                         return Ok(());
@@ -165,7 +194,7 @@ pub fn run() {
             };
             app.manage(lock);
             updates::cleanup(app.handle());
-            #[cfg(desktop)]
+            #[cfg(all(feature = "app-runtime", desktop))]
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;
                 window.unminimize()?;
@@ -358,7 +387,7 @@ pub fn run() {
         .expect("error while running Groot");
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "app-runtime"))]
 mod runtime_tests {
     use super::*;
 

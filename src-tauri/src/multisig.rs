@@ -1,3 +1,4 @@
+#[cfg(feature = "app-runtime")]
 use crate::recovery::{RecoveryTemplate, TimedSpendingPath};
 use bdk_wallet::{
     bitcoin::bip32::{Fingerprint, Xpub},
@@ -43,7 +44,7 @@ impl CosignerInput {
             || self.id.len() > 128
             || self.label.trim().is_empty()
             || self.label.chars().count() > 48
-            || crate::wallet::label_has_unsafe_formatting(&self.label)
+            || crate::label_format::label_has_unsafe_formatting(&self.label)
             || Fingerprint::from_str(self.fingerprint.trim()).is_err()
             || account_xpub.network != parameters().extended_key_network
         {
@@ -61,6 +62,7 @@ pub struct PolicyInput {
     pub cosigners: Vec<CosignerInput>,
 }
 
+#[cfg(feature = "app-runtime")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MultisigWalletDto {
@@ -214,7 +216,7 @@ impl MultisigPolicy {
         if cosigners.iter().any(|cosigner| {
             cosigner.label.trim().is_empty()
                 || cosigner.label.chars().count() > 48
-                || crate::wallet::label_has_unsafe_formatting(&cosigner.label)
+                || crate::label_format::label_has_unsafe_formatting(&cosigner.label)
         }) {
             return Err(PolicyError::InvalidName);
         }

@@ -251,7 +251,7 @@ describe('foreground wallet navigation', () => {
     );
     expect(overview).toContain("await goto('/settings?networkSetup=1')");
     expect(overview.indexOf(unlockAdmission)).toBeLessThan(
-      overview.indexOf('walletService.paymentDraft()')
+      overview.indexOf('walletService.paymentDraft(profile.id)')
     );
     expect(overview.indexOf(unlockAdmission)).toBeLessThan(
       overview.indexOf('walletService.overview(profile.id)')

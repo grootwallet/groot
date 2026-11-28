@@ -1,26 +1,25 @@
 # Product roadmap
 
-Implemented scope is in [current status](implementation-status.md). GitHub [issues](https://github.com/grootwallet/groot/issues) own live priority and acceptance; this page does not duplicate their state.
+Implemented scope is in [current status](implementation-status.md); live work and acceptance belong in the repository's [issues](https://github.com/grootwallet/groot/issues). Proposed capabilities are not commitments.
 
-The current public baseline is the historical **v5.3.0 macOS Apple-silicon desktop release**. ADR 0107 restores the intended pre-1.0 numbering for the next release line.
+The public baseline is the historical **v5.3.0 macOS Apple-silicon desktop release**. ADR 0107 restores pre-1.0 numbering for the next release.
 
-## Next
+## Desktop candidate
 
-- Validate the exact `0.5.4-rc01` candidate with the full automated harness and preserve the frozen public-release approval gate.
-- Complete physical iPhone pairing, fixed Continuity/Miniscript and Windows/Linux signer acceptance before expanding support claims.
-- Reduce maintenance risk through the [code cleanup plan](engineering-roadmap.md), continuing the small frontend and native ownership extractions already under test.
-- Rehearse the [manual upgrade from v5.3.0 to v0.5.4](release-update-rollback.md#manual-macos-upgrade-from-v530) with the final signed candidate before release.
-- Sign Windows/Linux packages only after packaging, filesystem, trusted HWI and per-device acceptance. Download signatures do not replace platform or runtime-helper verification.
+- Complete exact-source automated and independent review for Miniscript and maintenance, preserving the public approval gate.
+- Rehearse existing-wallet compatibility, offline Partner/Family test-network paths, the seven supported hardware models and the [v5.3.0 upgrade/rollback](release-update-rollback.md#manual-macos-upgrade-from-v530) on the accepted Mac candidate.
+- Keep new mobile pairing/layout work on codex/mobile-pairing. Existing paired-wallet compatibility is part of desktop regression; fresh enrollment is a separate preview.
+- Windows/Linux remain internal Testnet4 candidates until platform signing, filesystem/HWI/package verification and exact-device physical acceptance.
+- Follow [maintenance acceptance order](engineering-roadmap.md); measure native IPC and meaningful contention before making performance-completion claims.
 
-## Later, separately reviewed
+## Separately reviewed work
 
-| Work                              | Required before support is advertised                                                                                                                            |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Timelocked recovery/inheritance   | Finish fixed test-network Partner/Family paths, loss/recovery and exact offline signer evidence; Mainnet and legacy Recovery creation remain blocked             |
-| Remote signer coordination        | Authenticated end-to-end encrypted enrollment/messages, replay and substitution protection, bounded relay metadata, offline PSBT fallback and independent review |
-| Compact-filter expansion          | Close [documented recovery, cache, peer and platform gaps](compact-filter-deferred-work.md)                                                                      |
-| Payjoin V2                        | Durable encrypted sessions, transport, exact fresh review, explicit fallback consent and interoperability                                                        |
-| Taproot and other standards       | One coherent wallet/signing/backup/recovery program; see [BIP candidates](bip-support.md#candidate-bips)                                                         |
-| Optional family/business services | Open interchange and independent recovery; service roles never grant Bitcoin signing authority                                                                   |
+| Work                                             | Required boundary                                                                                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phone/desktop coordination                       | Authenticated encrypted enrollment/messages, replay/substitution resistance, minimal relay metadata, offline PSBT recovery and independent review; a relay never acquires signing authority |
+| Mainnet Continuity or additional hardware        | Exact policy/role/maturity, backup/recovery, transport and physical-signer evidence                                                                                                         |
+| Taproot, marketplace, Payjoin or other standards | Separate coherent product/interop/security decisions; see [BIP candidates](bip-support.md#candidate-bips)                                                                                   |
+| New P2P network transport                        | New product/privacy/recovery decision; retired Tor/Kyoto code is not an active backlog requirement                                                                                          |
+| Optional hosted services                         | Key custody, admission/revocation, backup/restore, privacy and operator acceptance before deployment                                                                                        |
 
-The base wallet remains Apache-2.0. Paid or unavailable services must not strand funds or prevent supported local signing and export. No custody, recovery-key escrow, proprietary exit format, mandatory transaction routing or sale of wallet activity. Future services need their own product, privacy, legal and licensing decisions; no proposed price is an implemented product.
+The Apache-2.0 base wallet must retain supported local signing, public interchange and independent recovery. No custody, recovery-key escrow, proprietary exit format, mandatory transaction routing or sale of wallet activity. Prior plans and evidence remain in [history](history.md).

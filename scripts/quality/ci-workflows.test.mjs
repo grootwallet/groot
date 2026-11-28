@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import { selectCiValidationScript } from './ci-validation-mode.mjs';
+import { assertPatchedGlib, selectCompiledGlib } from './glib-variant-regression.mjs';
 import {
   REQUIRED_BROWSER_SHARDS,
   assertBrowserShardPlan,
@@ -31,6 +32,7 @@ function workflow(path) {
   return document.toJS({ maxAliasCount: 0 });
 }
 const ci = workflow('.github/workflows/ci.yml');
+const fuzz = workflow('.github/workflows/fuzz.yml');
 const internal = workflow('.github/workflows/experimental-desktop.yml');
 const crossPlatformBuilder = readFileSync(
   new URL('scripts/release/build-cross-platform-testnet4.mjs', root),
@@ -303,10 +305,12 @@ test('browser projects keep their complete case inventory and independent failur
   const browser = ci.jobs.browser;
   assert.equal(browser.strategy['fail-fast'], false);
   const matrix = browser.strategy.matrix.include;
-  assert.equal(assertBrowserShardPlan(matrix), 6);
+  assert.equal(assertBrowserShardPlan(matrix), 8);
   assert.deepEqual(matrix, [
-    { project: 'desktop', browser: 'chromium', shard: 1, shards: 2 },
-    { project: 'desktop', browser: 'chromium', shard: 2, shards: 2 },
+    { project: 'desktop', browser: 'chromium', shard: 1, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 2, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 3, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 4, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 1, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 2, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 3, shards: 4 },
@@ -355,8 +359,10 @@ test('browser shard lists cover each project exactly once', () => {
 
 test('browser shard validation rejects missing, overlapping and unexpected inventories', () => {
   const validMatrix = [
-    { project: 'desktop', browser: 'chromium', shard: 1, shards: 2 },
-    { project: 'desktop', browser: 'chromium', shard: 2, shards: 2 },
+    { project: 'desktop', browser: 'chromium', shard: 1, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 2, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 3, shards: 4 },
+    { project: 'desktop', browser: 'chromium', shard: 4, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 1, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 2, shards: 4 },
     { project: 'mobile', browser: 'webkit', shard: 3, shards: 4 },
@@ -448,6 +454,7 @@ test('CI uses one full frontend coverage pass and keeps native obligations', () 
   const native = runs(ordinaryRust).join('\n');
   const audit = ci.jobs['rust-audit'];
   assert.deepEqual(runs(audit), [
+    'sudo apt-get update\nsudo apt-get install --no-install-recommends -y libglib2.0-dev\nnode ../scripts/quality/glib-variant-regression.mjs\n',
     'cargo install cargo-audit --locked --version 0.22.2',
     'cargo audit --file Cargo.lock'
   ]);
@@ -482,7 +489,7 @@ test('ordinary and instrumented caches cannot include workspace or packaged app 
   assert.notEqual(caches[0].with.key, caches[1].with.key);
   assert.equal(
     caches[0].with['save-if'],
-    "${{ github.ref == 'refs/heads/main' && matrix.lane == 'test' }}"
+    "${{ success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && matrix.lane == 'test' }}"
   );
   assert.deepEqual(caches.map((step) => step.with.workspaces).sort(), [
     'src-tauri -> target/coverage',
@@ -498,6 +505,158 @@ test('ordinary and instrumented caches cannot include workspace or packaged app 
     assert.equal(cache.with['cache-on-failure'] ?? false, false);
     assert.equal(typeof cache.with['save-if'], 'string');
   }
+});
+
+test('dependency caches save only successful trusted main or same-repository PR results', () => {
+  const base =
+    "success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))";
+  for (const [job, lane] of [
+    [ci.jobs.rust, true],
+    [ci.jobs['rust-coverage'], false],
+    [fuzz.jobs.parsers, false]
+  ]) {
+    const cache = job.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+    const expression = '${{ ' + base + (lane ? " && matrix.lane == 'test'" : '') + ' }}';
+    assert.equal(cache.with['save-if'], expression);
+    assert.equal(cache.with['cache-workspace-crates'], false);
+    assert.equal(cache.with['cache-on-failure'] ?? false, false);
+    // Evaluate only the exact allowlisted expression after the equality check.
+    const allowed = Function('github', 'matrix', 'success', 'return ' + expression.slice(3, -2));
+    for (const fixture of [
+      {
+        event: 'push',
+        ref: 'refs/heads/main',
+        source: 'grootwallet/groot',
+        success: true,
+        result: true
+      },
+      {
+        event: 'pull_request',
+        ref: 'refs/pull/124/merge',
+        source: 'grootwallet/groot',
+        success: true,
+        result: true
+      },
+      {
+        event: 'pull_request',
+        ref: 'refs/pull/124/merge',
+        source: 'fork/groot',
+        success: true,
+        result: false
+      },
+      {
+        event: 'push',
+        ref: 'refs/heads/other',
+        source: 'grootwallet/groot',
+        success: true,
+        result: false
+      },
+      {
+        event: 'pull_request',
+        ref: 'refs/pull/124/merge',
+        source: 'grootwallet/groot',
+        success: false,
+        result: false
+      }
+    ]) {
+      const github = {
+        event_name: fixture.event,
+        ref: fixture.ref,
+        repository: 'grootwallet/groot',
+        event: { pull_request: { head: { repo: { full_name: fixture.source } } } }
+      };
+      assert.equal(
+        allowed(github, { lane: 'test' }, () => fixture.success),
+        fixture.result
+      );
+      if (lane)
+        assert.equal(
+          allowed(github, { lane: 'checks' }, () => fixture.success),
+          false
+        );
+    }
+  }
+  assert.deepEqual(fuzz.permissions, { contents: 'read' });
+  assert.equal(fuzz.on.pull_request_target, undefined);
+  assert.ok(fuzz.on.pull_request.paths.includes('scripts/quality/fuzz-campaigns*.mjs'));
+});
+
+test('fuzz dependency caches resolve external targets under the application workspace boundary', () => {
+  const step = fuzz.jobs.parsers.steps.find((entry) => entry.id === 'parser-cache-paths');
+  const code = step.run.match(/<<'NODE'\n([\s\S]*?)\nNODE\s*$/)?.[1];
+  assert.ok(code);
+  const directory = mkdtempSync(join(tmpdir(), 'groot-fuzz-cache-paths-'));
+  try {
+    const output = join(directory, 'outputs');
+    // The macOS fuzz runner stores output beside the checkout. Simulate that
+    // layout without depending on the Windows test host's temporary drive.
+    const runnerTemp = resolve(fileURLToPath(root), '..', 'synthetic-runner-temp');
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: fileURLToPath(root),
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: runnerTemp }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const lines = readFileSync(output, 'utf8').trim().split('\n');
+    assert.equal(lines[0], 'workspaces<<GROOT_FUZZ_CACHE');
+    assert.equal(lines.at(-1), 'GROOT_FUZZ_CACHE');
+    assert.equal(lines.length, 4);
+    for (const [index, line] of lines.slice(1, -1).entries()) {
+      const [workspace, target] = line.split(' -> ');
+      // The pinned action uses path.join and classifies only paths outside this
+      // workspace root as dependencies. Keep Groot/vendor source inside it.
+      assert.equal(workspace, 'src-tauri');
+      assert.equal(
+        join(resolve(workspace), target),
+        join(runnerTemp, index ? 'groot-fuzz-target' : 'groot-fuzz-seed')
+      );
+    }
+    assert.equal(
+      fuzz.jobs.parsers.steps.find((entry) => entry.uses?.startsWith('Swatinem/rust-cache@')).with
+        .workspaces,
+      '${{ steps.parser-cache-paths.outputs.workspaces }}'
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Linux audits exercise the exact optimized GLib backport without rebuilding Groot', () => {
+  const step = ci.jobs['rust-audit'].steps.find((entry) =>
+    entry.run?.includes('glib-variant-regression.mjs')
+  );
+  assert.ok(step);
+  assert.match(step.run, /libglib2\.0-dev/);
+  const fixture = {
+    packages: [
+      {
+        name: 'glib',
+        version: '0.18.5',
+        source: null,
+        manifest_path: fileURLToPath(new URL('src-tauri/vendor/glib/Cargo.toml', root)),
+        id: 'reviewed-glib'
+      }
+    ],
+    resolve: { nodes: [{ id: 'reviewed-glib' }] }
+  };
+  assert.equal(assertPatchedGlib(fixture), 'reviewed-glib');
+  for (const patch of [
+    { source: 'registry+https://github.com/rust-lang/crates.io-index' },
+    { version: '0.18.4' }
+  ])
+    assert.throws(
+      () => assertPatchedGlib({ ...fixture, packages: [{ ...fixture.packages[0], ...patch }] }),
+      /reviewed local GLib/
+    );
+  assert.throws(
+    () => assertPatchedGlib({ ...fixture, packages: [...fixture.packages, fixture.packages[0]] }),
+    /reviewed local GLib/
+  );
+  assert.throws(() => selectCompiledGlib('', 'reviewed-glib', '/tmp'), /exactly one/);
+  const source = readFileSync(new URL('scripts/quality/glib-variant-regression.mjs', root), 'utf8');
+  assert.match(source, /'build',\s*'--locked',\s*'--release',\s*'--lib',\s*'-p',\s*'glib'/);
+  assert.match(source, /'opt-level=3'/);
+  assert.match(source, /timeout: 30_000/);
 });
 
 test('internal packages use structured release-stop validation and preserve Windows coverage', () => {

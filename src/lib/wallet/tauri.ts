@@ -199,8 +199,8 @@ export class TauriWalletAdapter implements WalletPort {
     return command<import('./contracts').RuntimePlatform>('runtime_platform');
   }
 
-  paymentDraft() {
-    return command<PaymentDraft | null>('payment_draft');
+  paymentDraft(walletId: string) {
+    return command<PaymentDraft | null>('payment_draft', { walletId });
   }
   diagnostics() {
     return command<import('./contracts').DiagnosticRecord[]>('diagnostics_list');
@@ -211,8 +211,8 @@ export class TauriWalletAdapter implements WalletPort {
   savePaymentDraft(draft: PaymentDraft) {
     return command<PaymentDraft>('payment_draft_save', { draft });
   }
-  clearPaymentDraft() {
-    return command<void>('payment_draft_clear');
+  clearPaymentDraft(walletId: string) {
+    return command<void>('payment_draft_clear', { walletId });
   }
 
   async switchNetwork(network: SwitchableNetwork) {

@@ -269,6 +269,68 @@ pub(super) fn spending_path_unavailable_reason(
     }
 }
 
+// This scope borrows one immutable metadata snapshot and lives only inside the
+// guarded operation. Chain state, proposal/PSBT contents and signer progress are
+// deliberately read again by their existing validators.
+pub(super) struct MultisigOperationPolicy<'a> {
+    metadata: &'a MultisigWalletDto,
+    network: Network,
+    analysis: std::cell::OnceCell<PolicyAnalysis>,
+}
+
+impl<'a> MultisigOperationPolicy<'a> {
+    pub(super) fn new(metadata: &'a MultisigWalletDto) -> Self {
+        Self {
+            metadata,
+            network: network(),
+            analysis: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(super) fn metadata(&self) -> &'a MultisigWalletDto {
+        self.metadata
+    }
+
+    pub(super) fn require_network(&self, current: Network) -> ApiResult<()> {
+        if self.network != current {
+            return Err(api_error(
+                "wrong_network",
+                "The Bitcoin network changed during this wallet operation. Retry from the current wallet.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn analysis(&self) -> ApiResult<Option<&PolicyAnalysis>> {
+        self.require_network(network())?;
+        if self.metadata.recovery_template.is_none() {
+            return Ok(None);
+        }
+        if self.analysis.get().is_none() {
+            let analysis = verified_analysis(self.metadata)?;
+            self.analysis
+                .set(analysis)
+                .map_err(|_| internal("Policy analysis was already initialized"))?;
+        }
+        let analysis = self
+            .analysis
+            .get()
+            .ok_or_else(|| internal("Missing verified policy analysis"))?;
+        validate_analysis_metadata(self.metadata, analysis)?;
+        Ok(Some(analysis))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ANALYSIS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn analysis_call_count() -> usize {
+    ANALYSIS_CALLS.with(std::cell::Cell::get)
+}
+
 pub(super) fn verified_analysis(metadata: &MultisigWalletDto) -> ApiResult<PolicyAnalysis> {
     let template = metadata.recovery_template.as_ref().ok_or_else(|| {
         api_error(
@@ -285,7 +347,17 @@ pub(super) fn verified_analysis(metadata: &MultisigWalletDto) -> ApiResult<Polic
             "This advanced policy is not available in the transaction coordinator.",
         ));
     }
+    #[cfg(test)]
+    ANALYSIS_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     let analysis = analyze_template(template, &metadata.cosigners).map_err(recovery_api_error)?;
+    validate_analysis_metadata(metadata, &analysis)?;
+    Ok(analysis)
+}
+
+fn validate_analysis_metadata(
+    metadata: &MultisigWalletDto,
+    analysis: &PolicyAnalysis,
+) -> ApiResult<()> {
     if analysis.external_descriptor != metadata.external_descriptor
         || analysis.internal_descriptor != metadata.internal_descriptor
         || analysis.paths != metadata.spending_paths
@@ -295,8 +367,10 @@ pub(super) fn verified_analysis(metadata: &MultisigWalletDto) -> ApiResult<Polic
             "The spending paths do not match the wallet descriptors.",
         ));
     }
-    if matches!(template, RecoveryTemplate::Recovery { .. })
-        && metadata.policy_type == "inheritance"
+    if matches!(
+        metadata.recovery_template,
+        Some(RecoveryTemplate::Recovery { .. })
+    ) && metadata.policy_type == "inheritance"
         && analysis.paths[1].available_after_blocks != 52_560
     {
         return Err(api_error(
@@ -304,7 +378,7 @@ pub(super) fn verified_analysis(metadata: &MultisigWalletDto) -> ApiResult<Polic
             "The legacy inheritance policy does not match its verified block delay.",
         ));
     }
-    Ok(analysis)
+    Ok(())
 }
 
 pub(super) fn path_name(template: &RecoveryTemplate, index: usize) -> &'static str {
@@ -429,12 +503,23 @@ fn selectable_policy_path(
     }
 }
 
+#[cfg(test)]
 pub(super) fn named_policy_paths(
     wallet: &Wallet,
     metadata: &MultisigWalletDto,
     index: usize,
 ) -> ApiResult<Vec<KeychainPolicyPath>> {
     let analysis = verified_analysis(metadata)?;
+    named_policy_paths_with_analysis(wallet, metadata, &analysis, index)
+}
+
+fn named_policy_paths_with_analysis(
+    wallet: &Wallet,
+    metadata: &MultisigWalletDto,
+    analysis: &PolicyAnalysis,
+    index: usize,
+) -> ApiResult<Vec<KeychainPolicyPath>> {
+    validate_analysis_metadata(metadata, analysis)?;
     let selected = analysis
         .paths
         .get(index)
@@ -467,6 +552,7 @@ pub(super) fn named_policy_paths(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn validate_named_path_current(
     wallet: &Wallet,
     db: &Connection,
@@ -563,6 +649,7 @@ pub(super) fn path_signature_quorum(
     true
 }
 
+#[cfg(test)]
 pub(super) fn build_named_policy_sweep(
     wallet: &mut Wallet,
     metadata: &MultisigWalletDto,
@@ -571,7 +658,28 @@ pub(super) fn build_named_policy_sweep(
     destination: &Address,
     rate: FeeRate,
 ) -> ApiResult<Psbt> {
-    let paths = named_policy_paths(wallet, metadata, index)?;
+    let analysis = verified_analysis(metadata)?;
+    build_named_policy_sweep_with_analysis(
+        wallet,
+        metadata,
+        &analysis,
+        index,
+        selected,
+        destination,
+        rate,
+    )
+}
+
+pub(super) fn build_named_policy_sweep_with_analysis(
+    wallet: &mut Wallet,
+    metadata: &MultisigWalletDto,
+    analysis: &PolicyAnalysis,
+    index: usize,
+    selected: OutPoint,
+    destination: &Address,
+    rate: FeeRate,
+) -> ApiResult<Psbt> {
+    let paths = named_policy_paths_with_analysis(wallet, metadata, analysis, index)?;
     let mut builder = wallet.build_tx();
     builder
         .add_utxo(selected)

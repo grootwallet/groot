@@ -96,11 +96,29 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
   async revealUpdate(_token: string): Promise<void> {}
   private multisigSetupDraftValue: import('./contracts').MultisigSetupDraft | null = null;
   private paymentDrafts = new Map<string, PaymentDraft>();
+  private paymentDraftContextRevision = 0;
+
+  private assertPaymentDraftContext(walletId: string, revision = this.paymentDraftContextRevision) {
+    if (walletId !== this._selectedWalletId) {
+      throw new WalletError('wallet_selection_changed', 'The selected wallet changed. Try again.');
+    }
+    if (!this._unlockedWalletIds.has(walletId)) {
+      throw new WalletError(
+        'wallet_locked',
+        'Unlock this wallet before accessing its payment draft.'
+      );
+    }
+    if (revision !== this.paymentDraftContextRevision) {
+      throw new WalletError('wallet_selection_changed', 'The wallet session changed. Try again.');
+    }
+  }
   private multisigPolicyVerificationRecords: SignerPolicyVerification[] = [];
   private hardwareHealthCheckRecords = new Map<string, HardwareHealthCheckRecord>();
   private detailFixtureFailed = false;
   private activityFixtureFailed = false;
-  async paymentDraft() {
+  async paymentDraft(walletId: string) {
+    const revision = this.paymentDraftContextRevision;
+    this.assertPaymentDraftContext(walletId, revision);
     if (typeof location !== 'undefined') {
       const params = new URLSearchParams(location.search);
       if (params.has('fixture-delayed-wallet-details'))
@@ -110,7 +128,8 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
         throw new WalletError('internal_error', 'Synthetic wallet details failure.');
       }
     }
-    const draft = this._selectedWalletId ? this.paymentDrafts.get(this._selectedWalletId) : null;
+    this.assertPaymentDraftContext(walletId, revision);
+    const draft = this.paymentDrafts.get(walletId);
     return draft ? structuredClone(draft) : null;
   }
   async diagnostics() {
@@ -201,13 +220,13 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
     };
   }
   async savePaymentDraft(draft: PaymentDraft) {
-    if (!this._selectedWalletId || draft.walletId !== this._selectedWalletId)
-      throw new WalletError('wallet_not_found', 'The payment draft belongs to another wallet.');
+    this.assertPaymentDraftContext(draft.walletId);
     this.paymentDrafts.set(draft.walletId, structuredClone(draft));
     return structuredClone(draft);
   }
-  async clearPaymentDraft() {
-    if (this._selectedWalletId) this.paymentDrafts.delete(this._selectedWalletId);
+  async clearPaymentDraft(walletId: string) {
+    this.assertPaymentDraftContext(walletId);
+    this.paymentDrafts.delete(walletId);
   }
   async runtimePlatform() {
     return {
@@ -282,6 +301,7 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
   async selectWallet(walletId: string) {
     const profile = this._profiles.find((wallet) => wallet.id === walletId);
     if (!profile) throw new WalletError('wallet_not_found', 'The selected wallet does not exist.');
+    this.paymentDraftContextRevision += 1;
     this._selectedWalletId = walletId;
     return {
       profile: structuredClone(profile),
@@ -383,12 +403,15 @@ export class DummyWalletAdapter extends DummyWalletState implements WalletPort {
       : undefined;
     if (credential !== expected)
       throw new WalletError('invalid_credential', 'Incorrect passphrase / PIN.');
+    this.paymentDraftContextRevision += 1;
     if (this._selectedWalletId) this._unlockedWalletIds.add(this._selectedWalletId);
   }
   async lock() {
+    this.paymentDraftContextRevision += 1;
     if (this._selectedWalletId) this._unlockedWalletIds.delete(this._selectedWalletId);
   }
   async lockAll() {
+    this.paymentDraftContextRevision += 1;
     this._unlockedWalletIds.clear();
   }
   async deleteWallet(

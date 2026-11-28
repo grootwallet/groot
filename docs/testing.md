@@ -1,41 +1,34 @@
 # Testing
 
-[The maintainer harness](agent-harness.md) owns commands, runtime pins and release procedures. This page owns what each layer must prove.
+[The maintainer harness](agent-harness.md) owns exact commands, pinned tools, CI inventory and release procedures. This page owns what each layer must prove.
 
-| Layer               | Purpose                                                                                      | Location                                                              |
-| ------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Frontend units      | Pure policy, formatting, state transitions and stable error handling                         | `src/lib/**/*.test.ts`                                                |
-| Rust units          | Descriptor/key/credential validation, transaction invariants, bounds and deterministic state | `src-tauri/src/`                                                      |
-| Native integration  | Atomic persistence, restart/corruption, isolation, PSBTs, sync and broadcast                 | `src-tauri/tests/`, native wallet tests                               |
-| Real Core Regtest   | Funded transactions, replacement/reorg, multisig and recovery against Bitcoin Core           | `scripts/regtest/`                                                    |
-| Browser acceptance  | User flow, keyboard/accessibility, failure/retry and responsive layouts                      | `e2e/`                                                                |
-| Physical acceptance | Exact model/firmware, trusted display, USB/camera, native secret UI and platform lifecycle   | [Hardware certification](hardware-certification.md)                   |
-| Release checks      | Clean source, provenance, SBOM, signatures, packaging and exact authorization                | `scripts/release/`, [Mainnet checklist](mainnet-release-checklist.md) |
+| Layer                  | Required evidence                                                                                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Frontend units         | Pure policy, public DTO/value snapshots, operation lifetimes, argument forwarding and typed failures                                                                 |
+| Rust units/integration | Native authorization, actual PSBT/prevout/path checks, bounds, selection/session ABA, cancellation, persistence and write-fault recovery                             |
+| Isolated real Core     | Funded standard and Continuity transactions, exact maturity/reorg/renewal/restoration, broadcast and chain recovery                                                  |
+| Browser acceptance     | Real routes with synthetic fixtures: happy flow, loading, validation, offline/failure/retry, cancellation, stale wallet replies, accessible keyboard/layout behavior |
+| Physical acceptance    | Exact package, OS, model/firmware/transport, trusted display, USB/camera, native secret UI, background/lock and recovery                                             |
+| Release checks         | Clean/reproduced source, provenance/SBOM, signatures, package verification, upgrade/rollback and exact external authorization                                        |
 
-## Required cases
+## Required controls
 
-- Create/recover/unlock/lock/delete: wrong credentials, backup requirements, interruption and other-wallet preservation.
-- Receive: atomic permanent labels, unused-only discard, recovery gap, exact device identity and address proof.
-- Send/acceleration: PSBT-derived review, canonical inputs, validated signatures, freeze/eligibility, confirmation races and resumable proposals. Compile Mainnet policy (`GROOT_BUILD_NETWORK=multi`) and verify payments around/above the former 1,000,000-sat boundary, final fee protection, Bitcoin supply bounds, invalid fee-child rejection and specific EN/FR/ES errors (ADR 0099).
-- Sync: exact network/genesis, consent, bounded failures, no silent fallback, atomic results, cancellation, reorg and restart.
-- UI: durable results plus toast, loading/empty/offline states, 1180×780 and 390×844, both themes, translated copy and keyboard-safe spacing.
+- Wrong credentials, cancellation, restart and failed writes preserve the original and other wallets. A draft read/save/clear binds its explicit target and initiating native context; queue, selection ABA and lock races must not cross profiles.
+- Receive addresses and permanent labels commit atomically; unused-only discard never stops monitoring.
+- Send/replacement/CPFP review comes from the actual persisted PSBT. Recheck canonical inputs/change/signatures, eligibility, exact revision and confirmation races before finalization/broadcast. Accepted broadcast survives later local-recording failure.
+- Compile Mainnet policy and retain former-ceiling boundary cases, Bitcoin supply bounds, fee protection and specific translated failures (ADR 0099).
+- Sync verifies network/genesis, consent, bounded data, complete-history availability, cancellation, reorg, restart and atomic completion. Streamed bodies require expected hash/parent, Merkle/witness/weight checks and final active-target verification. This is body integrity, not independent full consensus validation.
+- UI has durable inline results plus toast, loading/empty/offline/retry states, EN/FR/ES, both themes, 1180×780 and 390×844, and keyboard/safe-bottom spacing.
+- Harnesses reject missing/skipped aggregate jobs, incomplete shard inventory, mixed approval failures and weakened coverage. Source/release boundary tests remain meaningful controls.
 
-Harness fixtures additionally test aggregate failures, missing/skipped results, mixed source-approval failures, coverage ordering, scenario inventory and owned cleanup. CI optimizations preserve assertions and thresholds; command stubs are supplemented by actual tool and integration runs.
+Use the lowest layer that proves the invariant. Share fixture builders, not mutable global state. Tests using Dummy or virtual signers do not prove native IPC, persistence, Bitcoin truth, device compatibility or release readiness. Preserve complete failures and source identities; never carry a pass forward because the version string stayed the same.
 
-Coverage gates protect deterministic policy and native module classification. A percentage is not a substitute for named adversarial assertions. Browser fixtures and virtual signers never establish physical or public-network readiness.
+## Human acceptance and performance
 
-## Keep the suite maintainable
+Start with the [minimal desktop Miniscript check](testing/miniscript-desktop-quick-check.md), [local Testnet4 Mac setup](testing/testnet4-local-mac.md), [manual Regtest plan](manual-regtest-test-plan.md) and [hardware matrix](hardware-certification.md). [Continuity readiness](continuity-v1-test-plan.md) owns the detailed maturity/role/reorg controls.
 
-Use the lowest layer that proves the invariant. Share fixture builders, not mutable global test state. Add one named regression for a reproduced defect; expand only when an uncovered contract needs it. Keep test data disposable and isolated from certification profiles.
+[The phone/Miniscript checklist](testing/post-5.3-phone-miniscript-human.md) separates current completed-pair compatibility from fresh pairing on codex/mobile-pairing. A missing staged key is a pending compatibility case, not permission to generate one in this desktop candidate. Long delays require isolated Regtest; camera/keychain/background and signer acceptance remain physical work.
 
-Delete obsolete tests with their unreachable implementation. Deduplicate only after proving equivalent coverage. Source-boundary tests remain where they protect secrets, reviewed dependencies or release controls; do not replace them with mocks that cannot observe the boundary.
+Native timing uses five warmups, 100 observations, release mode and exact source/executable receipts where specified by the harness. Measure admission, native result and rendered wallet-data readiness separately; controlled lock sleep is not real contended IPC. Launch only an owned disposable Regtest profile under the existing native temporary-root gate; never repurpose HOME, open the user's saved profile or stop an unrelated app. Worst-valid wallet/parser work and mobile memory are separate from small-fixture timings.
 
-Keep screenshots, SBOMs, coverage output and performance measurements as untracked artifacts. Record physical evidence against exact commit/model/firmware. Candidate-specific [test guides](testing/) are instructions for that candidate, not evergreen specifications.
-
-## Mobile and Continuity
-
-Under [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md), current desktop acceptance covers existing paired-wallet signing/recovery and saved staged-key native backup; fresh enrollment is blocked. Fresh pairing and mobile layout acceptance belong to an exact compatible `codex/mobile-pairing` preview. Internal iOS Testnet4 tests cover native capability guards, pairing, complete-prevout PSBT review, bounded QR responses, stale results and key-access ordering. The isolated archive proves compilation and linked-network identity only. Physical camera, background/lock, backup/recovery and returned-signature exchange follow [the human checklist](testing/post-5.3-phone-miniscript-human.md).
-
-Real-Core scenarios cover funded phone-sign/desktop-merge/broadcast and fixed Continuity roles, maturity, reorg, restoration and renewal. They do not certify a signer model or transport. Fresh enrollment remains Standard-only in that preserved mobile preview; the desktop candidate does not offer it, and delayed policies keep USB signing blocked.
-
-The [maintenance record](testing/maintenance-2026-11-07.md) and [CI acceptance record](testing/ci-efficiency-proposal-2026-11-07.md) record their respective checks. Earlier candidate records retain their original scope and source identity. Never carry a passing result forward solely because a later build has the same version.
+Historical campaign details are indexed in [history](history.md). Keep screenshots, timing data, SBOMs and coverage output outside the tracked tree.

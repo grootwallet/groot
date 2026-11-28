@@ -15,6 +15,7 @@ coverage_validate_scope() (
     coordination_transport.rs
     build_network.rs
     external_signer.rs
+    label_format.rs
     multisig.rs
     notifications.rs
     payjoin_support.rs

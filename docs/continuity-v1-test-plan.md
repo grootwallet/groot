@@ -1,6 +1,6 @@
 # Continuity readiness checks
 
-Refs #17. ADR 0100 combines the retained continuity and mobile work in an internal 5.3 candidate. Mainnet is not merged or authorized by this work. Use disposable test-network profiles and public descriptor backups.
+This desktop candidate retains fixed Partner/Family test-network Miniscript and offline PSBT exchange. New phone pairing stays on codex/mobile-pairing under ADR 0124. Mainnet Continuity and direct delayed-policy USB remain blocked. Use disposable test-network profiles and public descriptor backups.
 
 | Action                                                         | Expected result                                                                                                                                    |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -25,7 +25,7 @@ Refs #17. ADR 0100 combines the retained continuity and mobile work in an intern
 | Clean descriptor restore                                       | Same receive/change identity and complete recoverable chain history.                                                                               |
 | Direct USB or phone Miniscript enrollment                      | Explicit unsupported boundary; no certification claim.                                                                                             |
 
-Physical hardware, trusted-display review, offline PSBT interchange and independent review remain required. Long fixed delays are automated on isolated Regtest; do not claim they can be waited out during a short Testnet4 session. The [RC10 record](testing/5.3.0-rc10-unified.md) owns exact-candidate results and the physical sequence.
+Physical hardware, trusted-display review, offline PSBT interchange and independent review remain required. Long fixed delays are automated on isolated Regtest; do not claim they can be waited out during a short Testnet4 session. The [RC10 record](https://github.com/grootwallet/groot/blob/8a64ea1575567a09c718009c8d4fe47a5d17f342/docs/testing/5.3.0-rc10-unified.md) owns exact-candidate results and the physical sequence.
 
 Late-stage regression: leave the 13,140-block both-partner proposal pending until the 39,420-block path also matures. Two partner signatures must finalize the original encoded sequence and pass Core script validation. One signature cannot satisfy the earlier proposal. A mismatched witness script must be rejected.
 

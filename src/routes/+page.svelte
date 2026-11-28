@@ -590,7 +590,7 @@
         if (current()) nodeConfig = config;
       }),
       Promise.all([
-        walletService.paymentDraft(),
+        walletService.paymentDraft(profile.id),
         profile.kind === 'multisig'
           ? walletService.multisigProposals()
           : profile.kind === 'watch_only'
@@ -640,10 +640,16 @@
 
   async function confirmDiscardPaymentDraft() {
     if (!activeDraft || discardingDraft) return;
+    const walletId = activeDraft.walletId;
+    const generation = loadGeneration;
+    const current = () =>
+      generation === loadGeneration && walletId === walletShell.selectedWalletId();
+    if (!current()) return;
     discardingDraft = true;
     discardDraftError = '';
     try {
-      await walletService.clearPaymentDraft();
+      await walletService.clearPaymentDraft(walletId);
+      if (!current()) return;
       activeDraft = null;
       discardDraftOpen = false;
       toast({
@@ -655,13 +661,19 @@
         tone: 'success'
       });
     } catch (cause) {
+      if (!current()) return;
       discardDraftError = localizedError(
         cause,
         $locale,
         'The payment draft could not be discarded.'
       );
+      toast({
+        title: 'Could not discard payment draft',
+        description: discardDraftError,
+        tone: 'danger'
+      });
     } finally {
-      discardingDraft = false;
+      if (current()) discardingDraft = false;
     }
   }
   onMount(() =>

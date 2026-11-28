@@ -2,10 +2,6 @@
 
 **Upstream status** and Groot support are separate: each linked BIP owns its current upstream status. This matrix describes the current source, not universal platform or release certification. Native tests, real-Core evidence and exact-device acceptance are distinct.
 
-The 0.5.4-rc01 Windows/Linux work, version correction and ADR 0109 exact-commit package approval have no BIP impact. They package the existing BIP84/BIP48/BIP174 and fixed Miniscript implementation on additional internal Testnet4 hosts; they change no descriptor, derivation, PSBT, transaction or persisted-wallet semantics. Platform compilation and driver probes are not interoperability certification.
-
-The November maintenance fixes preserve BIP support and encodings. Phone approval attribution now derives each signed input key, full BIP32 origin and witness script from the paired BIP48 descriptor before BIP174 signature counting; genuine approvals must still cover every input. Complete previous-transaction authentication and the existing work/QR limits remain mandatory. Queued-command context binding has no BIP impact; the previously hardened Tor transport is retired from this desktop candidate. These checks add no wallet format, signer certification or Mainnet phone support.
-
 ## Implemented and in-progress BIPs
 
 ADR 0125's macOS local Testnet4 authentication and queued connection-context checks have no BIP impact. They change no network/genesis, derivation, descriptor, maturity, PSBT, transaction or persisted-wallet semantics; they read the local Core credential only within Rust.
@@ -39,7 +35,7 @@ CPFP is package-fee policy, not a standalone implemented BIP. UR is Blockchain C
 
 ## Dependency-level protocols
 
-The dedicated Kyoto peer stack is removed from this candidate. Its former dependency-level BIPs are not current app capabilities. Bitcoin Core supplies fees and broadcast and retains its own basic filter-index/scan support. This change narrows transport support; it changes no Bitcoin encoding, descriptor, derivation, PSBT, secret envelope or persisted-wallet schema. Legacy Tor/compact-filter settings remain readable and fail closed before networking; no silent fallback or automatic migration is introduced.
+The dedicated Kyoto peer stack is removed. Its former dependency BIPs are not current app capabilities. Core provides fees, broadcast and basic filter-index/scan support. Legacy Tor/compact-filter settings remain decode-only and fail closed before networking until explicit reconnection; no fallback or automatic migration changes wallet formats.
 
 ## Candidate BIPs
 
@@ -61,20 +57,12 @@ Candidates are not commitments. Legacy P2SH multisig, arbitrary scripts, Taproot
 
 ## Maintenance rule
 
-Update this inventory whenever standards behavior or interoperability evidence changes. Check upstream status at that time; dependency support alone does not establish Groot support.
+Update this inventory whenever standards behavior or interoperability evidence changes. Upstream status and dependency support never establish Groot support.
 
-Post-release maintenance strengthens existing BIP174 phone review: complete previous transactions bind every outpoint to its witness amount/script, and policy-map and signed-response bounds run before key access. Witness-only phone imports require a complete re-export. See [the execution evidence](testing/post-5.3-execution.md); physical camera and signer acceptance remain separate.
+- Ownership, UI, camera, version/platform packaging, local authentication and command-target changes add no derivation, descriptor, encoding or interoperability claim. Existing wallet/credential/backup/proposal formats remain compatible.
+- Existing BIP174 phone signing requires complete previous transactions, exact paired BIP48 origin/script attribution, every-input coverage and bounded policy-map/QR work before key access. Witness-only imports require a complete re-export. Existing encrypted staging/BIP39 recovery is preserved; fresh BIP129 enrollment stays outside this desktop candidate.
+- Fixed Partner/Family BIP68/112 PSBT sequences bind named paths. Native age, reorg and role checks remain fresh before finalization; the per-coin view exposes exact earliest inclusion heights, never expiring earlier paths or using dates as authorization. Regtest omits calendar estimates. No delayed-policy direct USB or phone certification is added.
+- [ADR 0126](adr/0126-operation-scoped-reuse-and-bounded-processing.md) adds fetched-hash, transaction Merkle root, BIP141 witness-commitment and 4,000,000-WU body checks, including the BDK Emitter path through the same CancellableCoreClient override. Matched plans also retain their expected parent checks. Refresh and recovery recheck the active checkpoint after mempool work and before persistence. This strengthens integrity evidence for existing SegWit recovery; it is not independent full consensus validation, node-less validation or expanded BIP support. Exact combined-source tests and realistic near-limit block/memory execution remain required.
+- Tor/Kyoto retirement and mobile separation follow [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md); Core BIP158 matching and existing paired-wallet BIP48/BIP174 exchange remain.
 
-Fixed Partner/Family BIP68/112 paths remain test-network previews. Their PSBT sequences bind the selected path; current age, reorgs and role requirements are checked again before finalization. Existing BIP48 origins, descriptors, backups and proposal formats remain unchanged. No direct USB Miniscript workflow or phone enrollment into these policies is certified.
-
-The per-coin path view clarifies existing BIP68/112 behavior without changing it. Relative age starts at each output's confirmation, and the exact earliest eligible inclusion height comes from the verified policy and current native chain state. Later paths do not expire earlier paths. Approximate dates are never script or authorization inputs, and Regtest omits them. The additive snapshot DTO changes no sequence encoding, descriptor, derivation, PSBT field, dependency, database schema or persisted wallet format.
-
-The current presentation/ownership cleanup has no BIP, derivation, PSBT encoding, dependency or persisted-format impact. The macOS camera-signing correction and shared capture lifecycle also preserve payment/UR parsing, native review and transport bounds; they add no certified interoperability. The version correction and internal Windows/Linux packaging likewise add no certified standards support. Record new exact-candidate evidence in [the current campaign](testing/maintenance-2026-11-07.md), [hardware certification](hardware-certification.md) and the applicable dated test record; historical RC details remain in those records and the ADRs.
-
-Retained phone pairing resume uses the existing encrypted staging file and BIP129 records; fresh enrollment is blocked in this desktop candidate. Background lock and restart change how the pending key is reached. Refusing to replace a staged key and checking the displayed session before accepting its final QR change no BIP support, derivation, QR encoding, stored format or signer compatibility.
-
-The mobile wallet presentation changes no BIP support, spend eligibility, descriptor values, backup proof or persistence. The Send shortcut reads the current committed snapshot. Transaction review and signing still use the native authority.
-
-The desktop source split and retired experimental transports are specified in [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md). BIP129 fresh enrollment is deferred; existing BIP48/BIP174 cosigner identity, complete-prevout checks and generic transaction exchange remain supported. Core BIP158 matching remains active.
-
-The retained pending-key backup compatibility action uses the existing BIP39 mnemonic and native secret sheet after fresh staging-PIN authentication. It changes no words, key derivation, token, BIP129 record, PSBT, descriptor or persisted format. Expired enrollment does not prevent recovering an already saved key; backup disclosure never completes enrollment or crosses the webview boundary.
+Current requirements are in [testing](testing.md), exact-device evidence in [hardware certification](hardware-certification.md), and dated source/interop records in [history](history.md).

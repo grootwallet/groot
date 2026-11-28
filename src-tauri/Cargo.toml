@@ -14,76 +14,129 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "Groot"
 path = "src/main.rs"
+required-features = ["app-runtime"]
+
+[[test]]
+name = "adversarial_inputs"
+required-features = ["app-runtime"]
+
+[[test]]
+name = "dependency_regressions"
+required-features = ["app-runtime"]
+
+[[test]]
+name = "registry_contract"
+required-features = ["app-runtime"]
+
+[[test]]
+name = "regtest_multisig"
+required-features = ["app-runtime"]
+
+[features]
+# Application builds retain the complete native runtime by default. The fuzz
+# workspace opts out while compiling the same production parser modules.
+default = ["app-runtime"]
+app-runtime = [
+    "dep:cc",
+    "dep:tauri-build",
+    "dep:tauri",
+    "dep:argon2",
+    "dep:bdk_bitcoind_rpc",
+    "dep:payjoin",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-opener",
+    "dep:url",
+    "dep:ed25519-dalek",
+    "dep:semver",
+    "dep:minreq",
+    "dep:jsonrpc",
+    "dep:libc",
+    "dep:hidapi",
+    "dep:nusb",
+    "dep:serialport",
+    "dep:block2",
+    "dep:core-foundation",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-core-foundation",
+    "dep:objc2-foundation",
+    "dep:objc2-web-kit",
+    "dep:security-framework",
+    "bdk_wallet/rusqlite",
+]
 
 [build-dependencies]
-cc = "=1.2.67"
-tauri-build = { version = "=2.7.4", features = [] }
+cc = { version = "=1.2.67", optional = true }
+tauri-build = { version = "=2.7.4", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "=2.12.5", features = [] }
+tauri = { version = "=2.12.5", features = [], optional = true }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
 aes-gcm = "=0.10.3"
-argon2 = "=0.5.3"
+argon2 = { version = "=0.5.3", optional = true }
 base64 = "=0.22.1"
 bip39 = { version = "=2.2.2", features = ["zeroize"] }
-bdk_bitcoind_rpc = "=0.22.0"
-bdk_wallet = { version = "=3.1.0", features = ["compiler", "keys-bip39", "rusqlite"] }
+bdk_bitcoind_rpc = { version = "=0.22.0", optional = true }
+bdk_wallet = { version = "=3.1.0", features = ["compiler", "keys-bip39"] }
 # PDK owns the gated BIP77 protocol foundation; Groot retains wallet,
 # PSBT, persistence, signing, fee, and broadcast authority.
-payjoin = { version = "=1.0.0", default-features = false, features = ["v2"] }
+payjoin = { version = "=1.0.0", default-features = false, features = ["v2"], optional = true }
 rand = "=0.8.7"
 thiserror = "=2.0.18"
 uuid = { version = "=1.24.0", features = ["v4"] }
 zeroize = "=1.9.0"
-tauri-plugin-clipboard-manager = "=2.3.2"
-tauri-plugin-dialog = "=2.7.2"
-tauri-plugin-opener = "=2.5.4"
-url = "=2.5.9"
+tauri-plugin-clipboard-manager = { version = "=2.3.2", optional = true }
+tauri-plugin-dialog = { version = "=2.7.2", optional = true }
+tauri-plugin-opener = { version = "=2.5.4", optional = true }
+url = { version = "=2.5.9", optional = true }
 # ADR 0086: strict raw Ed25519 update-manifest verification; no runtime signing.
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
-semver = "=1.0.28"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"], optional = true }
+semver = { version = "=1.0.28", optional = true }
 # Enables the platform-native TLS verifier for the already-transitive, pinned
 # minreq transport. ADR 0020 records why the legacy rustls backend is forbidden.
-minreq = { version = "=2.14.1", features = ["https-native"] }
+minreq = { version = "=2.14.1", features = ["https-native"], optional = true }
 # Reviewed in ADR 0016: no build script, forbids unsafe code, MIT, and implements
 # the Blockchain Commons UR v2 fountain/Bytewords reference vectors.
 ur = "=0.4.1"
 # Direct HTTPS wraps the pinned minreq transport with local bounds and no redirects.
-jsonrpc = "=0.18.0"
+jsonrpc = { version = "=0.18.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = { version = "=0.2.186", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-hidapi = { version = "=2.6.7", default-features = false }
-nusb = "=0.2.7"
-serialport = { version = "=4.10.1", default-features = false }
+hidapi = { version = "=2.6.7", default-features = false, optional = true }
+nusb = { version = "=0.2.7", optional = true }
+serialport = { version = "=4.10.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-hidapi = { version = "=2.6.7", default-features = false, features = ["linux-static-hidraw"] }
-nusb = "=0.2.7"
-serialport = { version = "=4.10.1", default-features = false }
+hidapi = { version = "=2.6.7", default-features = false, features = ["linux-static-hidraw"], optional = true }
+nusb = { version = "=0.2.7", optional = true }
+serialport = { version = "=4.10.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-block2 = "=0.6.2"
-core-foundation = "=0.10.1"
+block2 = { version = "=0.6.2", optional = true }
+core-foundation = { version = "=0.10.1", optional = true }
 # Passive hardware inventory only. These exact versions enumerate cached OS
 # HID, USB, and serial metadata without opening a device; HWI remains the sole
 # selected-device action boundary. hidapi carries its reviewed upstream C
 # implementation, while nusb is pure Rust and serialport is MPL-2.0.
-objc2 = "=0.6.4"
-objc2-app-kit = "=0.3.2"
-objc2-core-foundation = "=0.3.2"
-objc2-foundation = "=0.3.2"
-objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["block2", "objc2-core-foundation", "WKPDFConfiguration", "WKWebView"] }
+objc2 = { version = "=0.6.4", optional = true }
+objc2-app-kit = { version = "=0.3.2", optional = true }
+objc2-core-foundation = { version = "=0.3.2", optional = true }
+objc2-foundation = { version = "=0.3.2", optional = true }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["block2", "objc2-core-foundation", "WKPDFConfiguration", "WKWebView"], optional = true }
 # The packaged HWI sidecar is checked with macOS Code Signing Services before
 # execution. Both crates were already pinned transitively by the keychain stack.
-security-framework = "=3.7.0"
+security-framework = { version = "=3.7.0", optional = true }
 
 [patch.crates-io]
 # Keep BDK Chain 0.23.3 with patched bundled SQLite (RUSTSEC-2026-0459).
 bdk_chain = { path = "vendor/bdk-chain" }
+# Preserve GTK 0.18 API compatibility with the upstream VariantStrIter fix.
+glib = { path = "vendor/glib" }
 security-framework-sys = { path = "vendor/security-framework-sys" }
 
 # Release bundles keep symbols out of the shipped executable and use ThinLTO to
@@ -93,3 +146,24 @@ security-framework-sys = { path = "vendor/security-framework-sys" }
 codegen-units = 1
 lto = "thin"
 strip = "symbols"
+
+# Test-only dependency optimizations match the proven coverage profile.
+# Runtime checks and production build profiles remain explicit and unchanged.
+[profile.test]
+debug-assertions = true
+overflow-checks = true
+
+[profile.test.package.miniscript]
+opt-level = 3
+
+[profile.test.package.base58ck]
+opt-level = 3
+
+[profile.test.package.bitcoin_hashes]
+opt-level = 3
+
+[profile.test.package.bitcoin]
+opt-level = 3
+
+[profile.test.package.bdk_chain]
+opt-level = 3

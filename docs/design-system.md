@@ -25,7 +25,7 @@ The preservation pass uses `:global(.name):where(.name)` for moved selectors: Sv
 
 `src/lib/styles/README.md` lists the remaining shared contracts and exceptions. Keep their numbered import order. Global themes, reset, focus/reduced-motion rules, shared presentation patterns, animation names and public backup print layout remain global. Body portals retain scoped hashes; only their genuinely shared appearance is global. Do not blindly delete conditional, portal or print rules.
 
-Source-contract tests resolve imports and component/route styles through `readUiStyles`; browser evidence verifies the compiled cascade. For preservation evidence run the opt-in matrix in `e2e/css-preservation.spec.ts` with separate `CSS_EVIDENCE_DIR` and `CSS_BASELINE_DIR` directories, then run the complete browser suite. See [CSS verification](testing/css-refactoring-5.3.md).
+Source-contract tests resolve imports and component/route styles through `readUiStyles`; browser evidence verifies the compiled cascade. For preservation evidence run the opt-in matrix in `e2e/css-preservation.spec.ts` with separate `CSS_EVIDENCE_DIR` and `CSS_BASELINE_DIR` directories, then run the complete browser suite. See [CSS verification](https://github.com/grootwallet/groot/blob/8a64ea1575567a09c718009c8d4fe47a5d17f342/docs/testing/css-refactoring-5.3.md).
 
 ## Layout
 

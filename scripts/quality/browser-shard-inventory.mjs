@@ -1,5 +1,5 @@
 export const REQUIRED_BROWSER_SHARDS = Object.freeze({
-  desktop: Object.freeze({ browser: 'chromium', shards: 2 }),
+  desktop: Object.freeze({ browser: 'chromium', shards: 4 }),
   mobile: Object.freeze({ browser: 'webkit', shards: 4 })
 });
 

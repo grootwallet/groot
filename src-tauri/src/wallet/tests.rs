@@ -6266,7 +6266,12 @@ fn replacement_history_collapses_a_confirmed_replacement_into_one_payment_row() 
         provenance: ProvenanceSummaryDto::unknown("funding"),
     }];
 
-    apply_replacement_history(&db, &mut transactions).unwrap();
+    apply_replacement_history(
+        &db,
+        &mut transactions,
+        &label_provenance::summary_context(&db).unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(transactions.len(), 1);
     assert_eq!(transactions[0].id, replacement_txid);
@@ -6340,7 +6345,12 @@ fn replacement_history_keeps_a_canonical_original_counted_when_it_wins_the_race(
         provenance: ProvenanceSummaryDto::unknown("funding"),
     }];
 
-    apply_replacement_history(&db, &mut transactions).unwrap();
+    apply_replacement_history(
+        &db,
+        &mut transactions,
+        &label_provenance::summary_context(&db).unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(transactions.len(), 1);
     assert_eq!(transactions[0].id, original_txid);
@@ -7574,6 +7584,167 @@ fn continuity_test_metadata(family: bool) -> MultisigWalletDto {
     metadata.policy_type = recovery_policy_type(&template).to_owned();
     metadata.recovery_template = Some(template);
     metadata
+}
+
+fn operation_policy_test_metadata() -> MultisigWalletDto {
+    let mut metadata = descriptor_backup_with_signers(4).wallet;
+    let template = RecoveryTemplate::Recovery {
+        immediate: SpendingPath::new(2, ["key-1", "key-2", "key-3"]),
+        recovery: TimedSpendingPath::new(4_320, 1, ["key-4"]),
+    };
+    let analysis = analyze_template(&template, &metadata.cosigners).unwrap();
+    metadata.external_descriptor = analysis.external_descriptor;
+    metadata.internal_descriptor = analysis.internal_descriptor;
+    metadata.spending_paths = analysis.paths;
+    metadata.policy_type = "recovery".to_owned();
+    metadata.recovery_template = Some(template);
+    metadata
+}
+
+#[test]
+fn multisig_operation_policy_is_lazy_and_ends_with_its_operation() {
+    let ordinary = descriptor_backup().wallet;
+    let before = analysis_call_count();
+    assert!(MultisigOperationPolicy::new(&ordinary)
+        .analysis()
+        .unwrap()
+        .is_none());
+    assert_eq!(analysis_call_count(), before);
+
+    let metadata = operation_policy_test_metadata();
+    {
+        let policy = MultisigOperationPolicy::new(&metadata);
+        assert_eq!(analysis_call_count(), before);
+        let first = policy.analysis().unwrap().unwrap();
+        let second = policy.analysis().unwrap().unwrap();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(analysis_call_count(), before + 1);
+        let definitions = policy_path_definitions(&metadata, first).unwrap();
+        let delay = first.paths[1].available_after_blocks;
+        for (age, recent, frozen, available) in [
+            (Some(delay - 1), true, false, false),
+            (Some(delay), true, false, true),
+            (Some(delay), false, false, false),
+            (Some(delay), true, true, false),
+            (None, true, false, false),
+        ] {
+            let detail = path_details(&metadata, first, 1, age, recent, frozen).unwrap();
+            assert_eq!(detail.available, available);
+        }
+        assert_eq!(definitions.len(), 2);
+        assert_eq!(analysis_call_count(), before + 1);
+    }
+    let next = MultisigOperationPolicy::new(&metadata);
+    next.analysis().unwrap();
+    assert_eq!(analysis_call_count(), before + 2);
+}
+
+#[test]
+fn multisig_operation_policy_revalidates_new_metadata_and_never_reuses_a_failure() {
+    let original = operation_policy_test_metadata();
+    MultisigOperationPolicy::new(&original).analysis().unwrap();
+    let mut changed = Vec::new();
+    let mut external = original.clone();
+    external.external_descriptor.push(' ');
+    changed.push(external);
+    let mut internal = original.clone();
+    internal.internal_descriptor.push(' ');
+    changed.push(internal);
+    let mut path = original.clone();
+    path.spending_paths[1].available_after_blocks += 1;
+    changed.push(path);
+    let mut signer = original.clone();
+    signer.cosigners[0].xpub = "not-an-extended-key".to_owned();
+    changed.push(signer);
+    let mut template = original.clone();
+    if let Some(RecoveryTemplate::Recovery { recovery, .. }) = template.recovery_template.as_mut() {
+        recovery.available_after_blocks += 1;
+    }
+    changed.push(template);
+    let mut legacy = original.clone();
+    legacy.policy_type = "inheritance".to_owned();
+    changed.push(legacy);
+    for metadata in changed {
+        let policy = MultisigOperationPolicy::new(&metadata);
+        let before = analysis_call_count();
+        assert!(policy.analysis().is_err());
+        assert!(policy.analysis().is_err());
+        assert_eq!(analysis_call_count(), before + 2);
+    }
+    let policy = MultisigOperationPolicy::new(&original);
+    let wrong = if network() == Network::Bitcoin {
+        Network::Regtest
+    } else {
+        Network::Bitcoin
+    };
+    assert_eq!(
+        policy.require_network(wrong).unwrap_err().code,
+        "wrong_network"
+    );
+    policy.require_network(network()).unwrap();
+    policy.analysis().unwrap();
+}
+
+#[test]
+fn multisig_operation_policy_rereads_proposal_path_and_psbt_between_checks() {
+    let metadata = continuity_test_metadata(true);
+    let policy = MultisigOperationPolicy::new(&metadata);
+    let before = analysis_call_count();
+    let db = Connection::open_in_memory().unwrap();
+    init_app_schema(&db).unwrap();
+    let primary = proposal_signing_context_with_policy(&db, &policy, "changing").unwrap();
+    assert_eq!(primary.path_index, Some(0));
+    let analysis = policy.analysis().unwrap().unwrap();
+    let mut psbt = Psbt::from_unsigned_tx(Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            sequence: Sequence(analysis.paths[1].available_after_blocks),
+            ..Default::default()
+        }],
+        output: vec![],
+    })
+    .unwrap();
+    db.execute("INSERT INTO groot_proposals (proposal_id,recipient,label,amount,fee,fee_rate,psbt,status,created_at) VALUES('changing','synthetic','Scoped policy',1,1,1,?1,'collecting',1)", [encode_psbt(&psbt)]).unwrap();
+    db.execute("INSERT INTO groot_proposal_spend_paths(proposal_id,spend_path) VALUES('changing','delayed')", []).unwrap();
+    assert_eq!(
+        proposal_signing_context_with_policy(&db, &policy, "changing")
+            .unwrap()
+            .path_index,
+        Some(1)
+    );
+    psbt.unsigned_tx.input[0].sequence = Sequence(analysis.paths[2].available_after_blocks);
+    db.execute(
+        "UPDATE groot_proposals SET psbt=?1 WHERE proposal_id='changing'",
+        [encode_psbt(&psbt)],
+    )
+    .unwrap();
+    let changed = proposal_signing_context_with_policy(&db, &policy, "changing").unwrap();
+    assert_eq!(changed.path_index, Some(2));
+    assert_eq!(changed.required, analysis.paths[2].threshold);
+    psbt.unsigned_tx.input[0].sequence = Sequence::ENABLE_RBF_NO_LOCKTIME;
+    let corrupt = encode_psbt(&psbt);
+    db.execute(
+        "UPDATE groot_proposals SET psbt=?1 WHERE proposal_id='changing'",
+        [&corrupt],
+    )
+    .unwrap();
+    assert_eq!(
+        proposal_signing_context_with_policy(&db, &policy, "changing")
+            .unwrap_err()
+            .code,
+        "proposal_mismatch"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT psbt FROM groot_proposals WHERE proposal_id='changing'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        corrupt
+    );
+    assert_eq!(analysis_call_count(), before + 1);
 }
 
 #[test]

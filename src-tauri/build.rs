@@ -1,5 +1,5 @@
+#[cfg(feature = "app-runtime")]
 fn main() {
-    println!("cargo:rerun-if-env-changed=GROOT_BUILD_NETWORK");
     println!("cargo:rerun-if-env-changed=GROOT_BUILD_COMMIT");
     println!("cargo:rerun-if-env-changed=GROOT_BUNDLED_HWI_RESOURCE");
     println!("cargo:rerun-if-env-changed=GROOT_HWI_SHA256");
@@ -8,26 +8,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GROOT_MACOS_SIGNING_TEAM_ID");
     println!("cargo:rerun-if-env-changed=GROOT_DESKTOP_CANDIDATE_PLATFORM");
     watch_git_identity();
-    println!(
-        "cargo:rustc-check-cfg=cfg(groot_network, values(\"regtest\", \"signet\", \"testnet4\", \"mainnet\", \"multi\"))"
-    );
-    let network = std::env::var("GROOT_BUILD_NETWORK").unwrap_or_else(|_| "regtest".to_owned());
-    match network.as_str() {
-        "regtest" | "signet" | "testnet4" | "mainnet" | "multi" => {}
-        _ => panic!(
-            "GROOT_BUILD_NETWORK must be exactly regtest, signet, testnet4, mainnet, or multi"
-        ),
-    }
-    println!("cargo:rustc-cfg=groot_network=\"{network}\"");
+    let build_network = configure_build_network();
     let compiled_team_id = std::env::var("GROOT_MACOS_SIGNING_TEAM_ID")
         .unwrap_or_else(|_| "REHEARSAL_ONLY".to_owned());
-    let macos_fast_runtime_scope = network == "multi"
+    let macos_fast_runtime_scope = build_network == "multi"
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && (compiled_team_id == "REHEARSAL_ONLY"
             || (compiled_team_id == "6Z85HGDUU7" && env!("CARGO_PKG_VERSION") == "5.3.0"));
     let candidate_platform = std::env::var("GROOT_DESKTOP_CANDIDATE_PLATFORM").ok();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let cross_platform_fast_runtime_scope = network == "testnet4"
+    let cross_platform_fast_runtime_scope = build_network == "testnet4"
         && env!("CARGO_PKG_VERSION") == "0.5.4-rc01"
         && matches!(
             (target_os.as_str(), candidate_platform.as_deref()),
@@ -81,6 +71,7 @@ fn main() {
     tauri_build::build()
 }
 
+#[cfg(feature = "app-runtime")]
 fn git_output(arguments: &[&str]) -> Option<String> {
     let output = std::process::Command::new("git")
         .args(arguments)
@@ -93,12 +84,14 @@ fn git_output(arguments: &[&str]) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+#[cfg(feature = "app-runtime")]
 fn git_commit() -> Option<String> {
     git_output(&["rev-parse", "HEAD"])
         .map(|value| value.to_ascii_lowercase())
         .filter(|value| is_commit(value))
 }
 
+#[cfg(feature = "app-runtime")]
 fn build_commit() -> String {
     let repository_commit = git_commit();
     let release_build = std::env::var("PROFILE").as_deref() == Ok("release");
@@ -141,6 +134,7 @@ fn build_commit() -> String {
     }
 }
 
+#[cfg(feature = "app-runtime")]
 fn git_working_tree_changes() -> Option<bool> {
     let output = std::process::Command::new("git")
         .args(["status", "--porcelain", "--untracked-files=all"])
@@ -149,6 +143,7 @@ fn git_working_tree_changes() -> Option<bool> {
     output.status.success().then_some(!output.stdout.is_empty())
 }
 
+#[cfg(feature = "app-runtime")]
 fn watch_git_identity() {
     for name in ["HEAD", "packed-refs"] {
         if let Some(path) = git_output(&["rev-parse", "--git-path", name]) {
@@ -163,6 +158,7 @@ fn watch_git_identity() {
     watch_repository_sources();
 }
 
+#[cfg(feature = "app-runtime")]
 fn watch_repository_sources() {
     let Some(root) = git_output(&["rev-parse", "--show-toplevel"]) else {
         return;
@@ -213,6 +209,32 @@ fn watch_repository_sources() {
     }
 }
 
+#[cfg(feature = "app-runtime")]
 fn is_commit(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn configure_build_network() -> String {
+    println!("cargo:rerun-if-env-changed=GROOT_BUILD_NETWORK");
+    println!(
+        "cargo:rustc-check-cfg=cfg(groot_network, values(\"regtest\", \"signet\", \"testnet4\", \"mainnet\", \"multi\"))"
+    );
+    let network = std::env::var("GROOT_BUILD_NETWORK").unwrap_or_else(|_| "regtest".to_owned());
+    match network.as_str() {
+        "regtest" | "signet" | "testnet4" | "mainnet" | "multi" => {}
+        _ => panic!(
+            "GROOT_BUILD_NETWORK must be exactly regtest, signet, testnet4, mainnet, or multi"
+        ),
+    }
+    println!("cargo:rustc-cfg=groot_network=\"{network}\"");
+    network
+}
+
+// Parser-only builds have no application, platform hooks, or release package.
+// The application binary requires app-runtime and always retains the full guard.
+#[cfg(not(feature = "app-runtime"))]
+fn main() {
+    println!("cargo:rustc-check-cfg=cfg(desktop)");
+    println!("cargo:rustc-check-cfg=cfg(mobile)");
+    configure_build_network();
 }

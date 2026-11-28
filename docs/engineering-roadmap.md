@@ -1,25 +1,19 @@
 # Maintenance order
 
-Track non-trivial work in [#121](https://github.com/grootwallet/groot/issues/121) or a focused follow-up. Preserve wallet formats, command contracts, native authorization and existing supported workflows.
+Preserve wallet formats, native authorization, command results and supported workflows. The current desktop candidate contains Miniscript and maintenance work; new phone pairing stays separate. This page records acceptance order, not a claim that every historical proposal was approved or completed.
 
-| Order | Work                                                         | Acceptance                                                                                       |
-| ----- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| 1     | Reconcile current capability claims and freeze the candidate | One source identity; current docs agree; earlier evidence stays dated                            |
-| 2     | Protect affected behavior                                    | Wrong credentials, late replies, cancellation, retry, restart and failed writes have named tests |
-| 3     | Simplify Settings, then shared Send presentation             | Route-local lifetimes; existing components; no transaction authority moves to TypeScript         |
-| 4     | Separate coherent adapter/native responsibilities            | Stable WalletPort and IPC; unchanged guard ordering and transaction boundaries                   |
-| 5     | Measure real waits and optimize the largest cost             | Paired production measurements; no skipped checks or stale security decisions                    |
-| 6     | Finish physical acceptance and exact-source review           | Phone and signer evidence names the candidate, OS, model, firmware and transport                 |
-| 7     | Approve and release separately                               | Approved source, aggregate checks, package verification and explicit release authorization       |
+| Work                                             | Owner and completion evidence                                                                                                                        |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Finish bounded ownership changes                 | WalletPort-based route helpers; coherent native owners; no UI-derived transaction truth, generic global controller or arbitrary file-size target     |
+| Reuse expensive public work within one operation | Metadata/network-bound policy analysis and bulk committed reads; live PSBT, coin, chain, session and device checks rerun at each sensitive boundary  |
+| Bound full-block memory                          | Fetch, validate, apply and release one body; preserve cancellation, final active-target verification, atomic persistence and retry                   |
+| Verify the exact combined candidate              | Full [maintainer harness](agent-harness.md), named failure/ABA/restart/write-fault cases, independent review and complete CI inventory               |
+| Measure remaining real waits                     | Paired release-mode/native IPC/data-ready and contended observations on disposable isolated profiles; browser DOM markers are not IPC                |
+| Resolve external acceptance                      | Exact package/device/platform rehearsal, dependency-advisory ownership and managed-service key/custody/restore rollout decisions                     |
+| Approve distribution separately                  | Fresh source authorization, signed/reproduced package, upgrade/rollback rehearsal and [v0.5.4 release checklist](mainnet-release-checklist-0.5.4.md) |
 
-CSS ownership, shared acceleration quotes, Settings snapshots, native profile/notification/recovery owners, full phone-prevout checks and prepared label queries already exist. Continue from them. Do not repeat completed extractions merely to reduce file sizes.
+Mechanical extraction must preserve operation/session guards, secret clearing, authoritative PSBT review, stable failures, durable inline results and retry. Never trade away validation, debug/overflow checks, sanitizer scope, corpus limits or physical acceptance for a timing target. CI success and a five-minute aspiration are different claims.
 
-Keep mechanical moves separate from fixes. Remove code only after proving it is unreachable or redundant; retain compatibility readers and boundary/release tests. Reuse fixtures without introducing mutable global test state. A new reusable UI component requires the approval described in [the design system](design-system.md).
+No global policy/authorization cache, new dependency, persisted-format migration, speculative framework or new reusable UI component follows automatically from cleanup. New components and format breaks retain the explicit approvals in [engineering standards](engineering-standards.md). Package attribution found no supported safe reduction in its measured milestone; keep the sealed fast HWI resources.
 
-Hardware coordination and operation-lock changes come last. First measure contention and characterize unlock, reconnect, rejection and cancellation. Keep fresh full-account identity and final transaction checks. Profile repeated Continuity compilation before introducing reuse; live maturity must always be checked again.
-
-Package attribution found no safe reduction for the earlier milestone. Retain supported hardware runtime resources. Further size or dependency changes need separate evidence and review.
-
-Run [the maintainer harness](agent-harness.md), including mandatory `pnpm validate`, and record the actual result. A frozen source-policy mismatch blocks release; do not refresh hashes to make development checks green. The [current campaign](testing/maintenance-2026-11-07.md) separates automated results from physical and approval gates.
-
-The implementation portion is complete; [the internal hardware handoff](testing/internal-hardware-handoff-2026-11-07.md) maps each obligation to its owner/evidence. Continue with exact-candidate physical acceptance and approval. [CI improvements](testing/ci-efficiency-proposal-2026-11-07.md) are a measured proposal, not permission to skip checks.
+Use [history](history.md) for the original audits, measurements and decisions. Earlier narrow measurements or closed code rows do not close real IPC/device/service-owner work.

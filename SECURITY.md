@@ -16,7 +16,7 @@ Include the affected commit/platform, violated boundary, minimal disposable Regt
 
 Rust is the trusted wallet boundary; the webview presents public DTOs through WalletPort. Hardware signers never share private keys with Groot. The browser prototype has no production keys or wallet backend. Host compromise and offline guessing of copied encrypted profiles remain explicit limitations.
 
-[Security controls](docs/security-model.md) and the [Mainnet threat model](docs/mainnet-threat-model.md) own detailed requirements. [Engineering standards](docs/engineering-standards.md) own review/supply-chain rules. [Deferred hardening decisions](docs/security-hardening-decision-queue-2026-10-04.md) are not approval to implement policy changes.
+[Security controls](docs/security-model.md) and the [Mainnet threat model](docs/mainnet-threat-model.md) own detailed requirements. [Engineering standards](docs/engineering-standards.md) own review/supply-chain rules. [Deferred hardening decisions](https://github.com/grootwallet/groot/blob/8a64ea1575567a09c718009c8d4fe47a5d17f342/docs/security-hardening-decision-queue-2026-10-04.md) are not approval to implement policy changes.
 
 ## Release and evidence
 

@@ -111,4 +111,318 @@ for (const multisig of [false, true]) {
       }
     });
   }
+
+  test(`${multisig ? 'multisig' : 'software'} draft save shows loading, preserves failed intent, and retries`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig/send?fixture-selected-multisig=1' : '/send');
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const save = walletService.savePaymentDraft.bind(walletService);
+      let first = true;
+      walletService.savePaymentDraft = (draft) => {
+        if (!first) return save(draft);
+        first = false;
+        return new Promise((_, reject) => {
+          Object.assign(window, {
+            failDraftSave: () => reject(new Error('Synthetic draft write failure'))
+          });
+        });
+      };
+    });
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic retry intent');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByRole('button', { name: 'Saving payment draft…' })).toBeDisabled();
+    await expect(page.getByLabel('Bitcoin address')).toBeDisabled();
+    await expect(page.getByLabel('Payment label')).toBeDisabled();
+    await expect(page.getByLabel('Amount', { exact: true })).toHaveCount(0);
+    await page.evaluate(() => (window as any).failDraftSave());
+    await expect(page.getByRole('alert')).toContainText('Synthetic draft write failure');
+    await expect(page.getByText('Could not save payment draft', { exact: true })).toHaveCount(2);
+    await expect(page.getByLabel('Bitcoin address')).toHaveValue(address);
+    await expect(page.getByRole('button', { name: 'Continue to amount' })).toBeEnabled();
+    await page.getByRole('alert').scrollIntoViewIfNeeded();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+      ).toBe(true);
+      await page.screenshot({
+        path: test.info().outputPath(`draft-save-error-${theme}.png`),
+        animations: 'disabled'
+      });
+    }
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+    await page.getByLabel('Amount', { exact: true }).fill('8000');
+    await page.getByRole('button', { name: 'Review payment' }).click();
+    await expect(page.getByText('Network fee', { exact: true })).toBeVisible();
+    await expect(page.getByRole('main')).toContainText('Synthetic retry intent');
+  });
+
+  test(`${multisig ? 'multisig' : 'software'} draft discard supports keep, inline failure, and retry`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig/send?fixture-selected-multisig=1' : '/send');
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic discard retry');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const clear = walletService.clearPaymentDraft.bind(walletService);
+      let first = true;
+      Object.assign(window, { draftClearCalls: 0 });
+      walletService.clearPaymentDraft = async (walletId) => {
+        (window as any).draftClearCalls++;
+        if (first) {
+          first = false;
+          throw new Error('Synthetic draft discard failure');
+        }
+        await clear(walletId);
+      };
+    });
+    const discard = page
+      .getByRole('main')
+      .getByRole('button', { name: 'Discard draft', exact: true });
+    await discard.click();
+    const dialog = page.getByRole('dialog', { name: 'Discard this payment draft?' });
+    await dialog.getByRole('button', { name: 'Keep draft' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(await page.evaluate(() => (window as any).draftClearCalls)).toBe(0);
+    await discard.click();
+    await dialog.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Synthetic draft discard failure');
+    await expect(page.getByText('Could not discard payment draft', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Discard draft' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator('.active-draft-callout')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).draftClearCalls)).toBe(2);
+  });
+
+  test(`${multisig ? 'multisig' : 'software'} leaving a pending discard never resaves it or redirects a later route`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig?fixture-selected-multisig=1' : '/');
+    await page.getByRole('link', { name: 'Send', exact: true }).click();
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic pending discard');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const clear = walletService.clearPaymentDraft.bind(walletService);
+      const save = walletService.savePaymentDraft.bind(walletService);
+      Object.assign(window, { teardownDraftSaves: 0 });
+      walletService.savePaymentDraft = (draft) => {
+        (window as any).teardownDraftSaves++;
+        return save(draft);
+      };
+      walletService.clearPaymentDraft = async (walletId) => {
+        await clear(walletId);
+        await new Promise<void>((resolve) =>
+          Object.assign(window, { finishDraftDiscard: resolve })
+        );
+      };
+    });
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Discard this payment draft?' });
+    await dialog.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(dialog.getByRole('button', { name: 'Discarding draft…' })).toBeDisabled();
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).finishDraftDiscard))
+      .toBe('function');
+    await page.goBack();
+    await expect(dialog).not.toBeVisible();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.evaluate(() => (window as any).finishDraftDiscard());
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByText('Payment draft discarded', { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).teardownDraftSaves)).toBe(0);
+    expect(
+      await page.evaluate(async () => {
+        const { walletService } = await import('/src/lib/wallet/index.ts');
+        return walletService.paymentDraft((await walletService.session()).profile.id);
+      })
+    ).toBeNull();
+  });
+
+  test(`${multisig ? 'multisig' : 'software'} late draft failure stays with its abandoned wallet`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig/send?fixture-selected-multisig=1' : '/send');
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      walletService.savePaymentDraft = () =>
+        new Promise((_, reject) => {
+          Object.assign(window, {
+            failAbandonedDraft: () => reject(new Error('Synthetic abandoned draft failure'))
+          });
+        });
+    });
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic abandoned intent');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByRole('button', { name: 'Saving payment draft…' })).toBeDisabled();
+    const otherWallet = multisig ? 'Everyday wallet' : 'Family wallet';
+    if ((page.viewportSize()?.width ?? 1180) <= 760) {
+      await page.getByRole('link', { name: 'Settings', exact: true }).click();
+      await page
+        .locator('.mobile-wallet-manager')
+        .getByRole('button', { name: otherWallet, exact: true })
+        .click();
+    } else {
+      await page
+        .getByRole('complementary')
+        .getByRole('button', { name: new RegExp(otherWallet) })
+        .click();
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { walletService } = await import('/src/lib/wallet/index.ts');
+          return (await walletService.session()).profile.name;
+        })
+      )
+      .toBe(otherWallet);
+    await expect(page).toHaveURL(/\/unlock$/);
+    await expect(page.getByRole('heading', { name: otherWallet, exact: true })).toBeVisible();
+    const destination = page.url();
+    await page.evaluate(() => (window as any).failAbandonedDraft());
+    await expect(page).toHaveURL(destination);
+    await expect(page.getByText('Synthetic abandoned draft failure', { exact: true })).toHaveCount(
+      0
+    );
+    await expect(page.getByText('Could not save payment draft', { exact: true })).toHaveCount(0);
+  });
+
+  test(`${multisig ? 'multisig' : 'software'} Overview discards its explicit draft target with failure and retry`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig/send?fixture-selected-multisig=1' : '/send');
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic overview discard');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Overview', exact: true }).click();
+    const draft = page.locator('.active-draft-callout');
+    await expect(draft).toContainText('Synthetic overview discard');
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const clear = walletService.clearPaymentDraft.bind(walletService);
+      const expected = (await walletService.session()).profile.id;
+      Object.assign(window, { overviewDiscardTargets: [], expectedDraftTarget: expected });
+      let first = true;
+      walletService.clearPaymentDraft = async (walletId) => {
+        (window as any).overviewDiscardTargets.push(walletId);
+        if (first) {
+          first = false;
+          throw new Error('Synthetic overview discard failure');
+        }
+        await clear(walletId);
+      };
+    });
+    await draft.getByRole('button', { name: 'Discard draft' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Discard this payment draft?' });
+    await dialog.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Synthetic overview discard failure');
+    await expect(page.getByText('Could not discard payment draft', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(draft).toHaveCount(0);
+    const targets = await page.evaluate(() => ({
+      actual: (window as any).overviewDiscardTargets,
+      expected: (window as any).expectedDraftTarget
+    }));
+    expect(targets.actual).toEqual([targets.expected, targets.expected]);
+  });
+
+  test(`${multisig ? 'multisig' : 'software'} an old queued clear cannot delete the newly selected wallet draft`, async ({
+    page
+  }) => {
+    await page.goto(multisig ? '/multisig?fixture-selected-multisig=1' : '/');
+    await page.getByRole('link', { name: 'Send', exact: true }).click();
+    await page.getByLabel('Bitcoin address').fill(address);
+    await page.getByLabel('Payment label').fill('Synthetic old wallet draft');
+    await page.getByRole('button', { name: 'Continue to amount' }).click();
+    await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const clear = walletService.clearPaymentDraft.bind(walletService);
+      walletService.clearPaymentDraft = (walletId) =>
+        new Promise((resolve, reject) => {
+          Object.assign(window, {
+            oldDraftTarget: walletId,
+            finishQueuedDraftClear: async () => {
+              try {
+                await clear(walletId);
+                resolve();
+                return 'accepted';
+              } catch (cause) {
+                reject(cause);
+                return (cause as { code: string }).code;
+              }
+            }
+          });
+        });
+    });
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Discard this payment draft?' })
+      .getByRole('button', { name: 'Discard draft' })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).finishQueuedDraftClear))
+      .toBe('function');
+    await page.goBack();
+    const otherWallet = multisig ? 'Everyday wallet' : 'Family wallet';
+    if ((page.viewportSize()?.width ?? 1180) <= 760) {
+      await page.getByRole('link', { name: 'Settings', exact: true }).click();
+      await page
+        .locator('.mobile-wallet-manager')
+        .getByRole('button', { name: otherWallet, exact: true })
+        .click();
+    } else {
+      await page
+        .getByRole('complementary')
+        .getByRole('button', { name: new RegExp(otherWallet) })
+        .click();
+    }
+    await expect(page).toHaveURL(/\/unlock$/);
+    await page
+      .getByLabel(multisig ? 'Wallet passphrase' : 'App PIN', { exact: true })
+      .fill('prototype-passphrase');
+    await page.getByRole('button', { name: 'Unlock wallet', exact: true }).click();
+    await expect(page).not.toHaveURL(/\/unlock$/);
+    const observed = await page.evaluate(async () => {
+      const { walletService } = await import('/src/lib/wallet/index.ts');
+      const profile = (await walletService.session()).profile;
+      const common = {
+        walletId: profile.id,
+        address: 'synthetic-recipient',
+        labels: ['Synthetic protected other-wallet draft'],
+        amount: '',
+        stage: 2 as const,
+        selectedCoins: [],
+        automaticStrategy: 'balanced' as const
+      };
+      await walletService.savePaymentDraft(
+        profile.kind === 'multisig'
+          ? { ...common, kind: 'multisig', selectedRate: 7 }
+          : { ...common, kind: 'single_key', speed: 'custom', customFee: '7' }
+      );
+      const result = await (window as any).finishQueuedDraftClear();
+      return {
+        target: (window as any).oldDraftTarget,
+        selected: profile.id,
+        result,
+        draft: await walletService.paymentDraft(profile.id)
+      };
+    });
+    expect(observed.target).not.toBe(observed.selected);
+    expect(observed.result).toBe('wallet_selection_changed');
+    expect(observed.draft?.labels).toEqual(['Synthetic protected other-wallet draft']);
+    await expect(page.getByText('Payment draft discarded', { exact: true })).toHaveCount(0);
+  });
 }

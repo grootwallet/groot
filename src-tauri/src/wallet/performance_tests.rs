@@ -609,3 +609,6 @@ mod proposal_phases;
 
 #[path = "performance_tests/core_recovery.rs"]
 mod core_recovery;
+
+#[path = "performance_tests/ipc_fixture.rs"]
+mod ipc_fixture;

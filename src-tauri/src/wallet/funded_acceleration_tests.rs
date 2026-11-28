@@ -1684,6 +1684,7 @@ fn funded_continuity_all_named_paths_renew_reorg_and_restore() {
                     },
                 )
                 .unwrap();
+            let analyses_before_import = analysis_call_count();
             let progress = import_multisig_proposal_in_db(
                 &mut case.db,
                 &case.metadata,
@@ -1691,6 +1692,7 @@ fn funded_continuity_all_named_paths_renew_reorg_and_restore() {
                 &encode_psbt(&returned),
             )
             .unwrap();
+            assert_eq!(analysis_call_count(), analyses_before_import + 1);
             if (position == 0 && selected.threshold > 1)
                 || (matches!(
                     case.metadata.recovery_template,

@@ -11,13 +11,10 @@ import {
 
 // Exact reviewed 0.5.4 internal-candidate bytes that intentionally differ from
 // the frozen public-release snapshot. Public/Mainnet pins remain unchanged.
-// Mobile review: docs/testing/0.5.4-mobile-source-review-2026-11-17.md
-// Queued-command review: docs/testing/maintenance-2026-11-07.md (18 November follow-up).
-// Gateway capacity/revocation review: the same follow-up and ADR 0123.
-// Desktop separation/recovery review: docs/testing/desktop-0.5.4-critical-source-review-2026-11-28.md
-// Local Testnet4 connection review: docs/testing/local-testnet4-source-review-2026-11-28.md
+// Current controls and immutable review history: docs/history.md.
+// This internal map never authorizes a public/Mainnet release.
 const internalTextOverrides = new Map([
-  ['src/lib/wallet/tauri.ts', '12543d103e98989b840b5e120ad44c72e63f02f4756a6bf8af8a6763b79ddd36'],
+  ['src/lib/wallet/tauri.ts', '09c9c520190be55f718560f952797b887cd1347f0715f2c2fa01ce20dc20b578'],
   [
     'src-tauri/src/wallet/error_translation.rs',
     'e917f105c83675ddb1b0e2b04f03e54b4e39b33c89a1c8b8f1622ae1b9f072e5'
@@ -41,18 +38,18 @@ const internalTextOverrides = new Map([
   ],
   [
     'src-tauri/src/wallet/activity.rs',
-    '86a9b616c973fe9542d81ba8de8ca34c0c6e2dc5c20f7249a1bb574bf2b88d13'
+    '9ba605403d04b3cb8a9fc27b51d460b4d02b319d6cdb1d101d17d96e230cde95'
   ],
   ['package.json', '4c46cc7021c78a0995a8e4859653a045ecdc862cf62c8c28261ccbdbc0827b06'],
-  ['src-tauri/Cargo.toml', '37af55618d2ff4bb40c878e116467fe37651d1540f40ac391edd5f11caca6969'],
+  ['src-tauri/Cargo.toml', 'bdcfc79af63d6394091657975dead49424f0834cadfcee3e27dd3e999ab357c1'],
   ['src-tauri/tauri.conf.json', 'dcfc61fef779c1a0df714a95c843b9dc42276381bbe066ef9a1c72266c38c56f'],
-  ['src-tauri/src/lib.rs', '91e921773be90cf46567cd19c6e263cedee373a89f27e5f34b1bc1248da0f527'],
+  ['src-tauri/src/lib.rs', '85d8b924f5ce4ab2ce0790cf114b677951c09069dacb377e17996732c0617713'],
   ['src-tauri/src/updates.rs', '8aae1d632077bd2bc92a0ee36be238e4a1dad563c36864ef670fca4d7034f0b8'],
   ['src/lib/config.ts', '1ebffa3adca16010cf2868ca1fbd2d3e5385b9e67927293e6683326d049f5f69'],
-  ['src-tauri/build.rs', 'a3fa09ed87523dffb865ec380e86c09be73a8c482d16273ced9facc5dd6e7985'],
+  ['src-tauri/build.rs', '2386657b635e5e6740db2f92f3079d37a408f84748f33fc1b637805484773eab'],
   [
     'src-tauri/src/build_network.rs',
-    '76c5b511fe4b07a39489c1a59cb2951f84def0987563ed3604430c5aa42739c4'
+    '6de7b54697a714120eab6b9884714b3c8f62708eed76938a219e032a1fc1e25d'
   ],
   [
     'src-tauri/src/process_lock.rs',
@@ -69,7 +66,7 @@ const internalTextOverrides = new Map([
     'd694f758b83eff2b5686bd71cc8453c5404c4b9e296cb0ac7c6ea84f38ec04f6'
   ],
   ['src-tauri/src/proposal.rs', '20a1b4b60af932819948b48c5405c38289b2c2693f73fd4fb94f1b1da601e0a0'],
-  ['src-tauri/src/wallet.rs', '556b52409e10b0096d7910bf9a9c3d32c666392f9fc1e1a64fca7e2a246f5d59'],
+  ['src-tauri/src/wallet.rs', 'a59706b46b0a55948aae23adabcc001948e1d08a3cd789f8d0a8e868556ed704'],
   [
     'src-tauri/src/wallet/export_commands.rs',
     '81221e759733bf6f905f8386c420b0b587a9c815fbda2dec87a5a9402f3a5998'
@@ -84,7 +81,7 @@ const internalTextOverrides = new Map([
   ],
   [
     'src-tauri/src/wallet/multisig_proposal_commands.rs',
-    'c87b6a3c9f0f5b7eb9020db7f3cd4788abddc0b6c65f23db6cb46213ab4167ad'
+    'fc06511f91a110cdbd624864fdf62d965037e3c121de59cc11e34f8f12ae6f6d'
   ],
   [
     'src-tauri/src/wallet/transaction_commands.rs',
@@ -131,7 +128,7 @@ const internalTextOverrides = new Map([
     'src/lib/wallet/live-sync.ts',
     '6dfb771e83c4a6db7dedfef3667ebe026f99ca41a4db1f0b650c14a9d003be15'
   ],
-  ['src/routes/+page.svelte', 'd7b639e08e1dbb599355ddf9108abedb238aeb8d3a148a3f9995c4e64b0454fe'],
+  ['src/routes/+page.svelte', '22c195efda75201c21cc5dfa6646355f46fb009cfd44a760cfdbd2d074fa29a0'],
   [
     'src/routes/settings/+page.svelte',
     '50c2d38154bbeb9d12fc9edea249d1d15be5c1d961116f15bf6a5dbb80916249'
@@ -171,6 +168,19 @@ const internalTextOverrides = new Map([
   [
     'scripts/release/prepare-hwi-runtime.mjs',
     '2beeecd21784c7450a9e2addc43608e1b569ce56f37d43e0819012f31309a0c9'
+  ],
+  [
+    'scripts/release/generate-sbom.mjs',
+    'f214ca93f66091df8cf91b6c27fc603b1b12cd3674b11896fcbce7b265c3ef94'
+  ],
+  ['src-tauri/src/multisig.rs', '7cea2d834722bdfa7833bec694c00e69fd3fe1889ad131dc72f854cc5b4a93fc'],
+  [
+    'src-tauri/src/wallet/payment_draft_commands.rs',
+    '7836669edefb73921c85f30879d5437d4de3f44181f1de4222907694b481f806'
+  ],
+  [
+    'src/lib/wallet/contracts/port.ts',
+    'f865f25bc3b83156087652957a0860d8faa020e74f40cbb8470f53b674b5f681'
   ]
 ]);
 
