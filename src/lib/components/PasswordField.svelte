@@ -15,6 +15,7 @@
     error = '',
     tooltip = '',
     disabled = false,
+    size = 'default',
     oninput = () => {},
     onkeydown = undefined
   } = $props<{
@@ -27,6 +28,7 @@
     error?: string;
     tooltip?: string;
     disabled?: boolean;
+    size?: 'default' | 'large';
     oninput?: () => void;
     onkeydown?: (event: KeyboardEvent) => void;
   }>();
@@ -34,7 +36,7 @@
   let revealed = $state(false);
 </script>
 
-<label class="field password-field">
+<label class="field password-field" class:large={size === 'large'}>
   <span class="field-label"
     >{label}{#if tooltip}<InsightTip text={tooltip} />{/if}</span
   >
@@ -97,6 +99,15 @@
     color: var(--muted);
     background: transparent;
     cursor: pointer;
+  }
+  .password-field.large .password-control :global(input) {
+    min-height: 44px;
+    padding-right: 48px;
+  }
+  .password-field.large .password-control :global(button) {
+    width: 44px;
+    height: 44px;
+    right: 0;
   }
   :global(.password-control):where(.password-control) :global(button:hover) {
     color: var(--text);
