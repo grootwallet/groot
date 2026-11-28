@@ -14,6 +14,7 @@ import {
 // Mobile review: docs/testing/0.5.4-mobile-source-review-2026-11-17.md
 // Queued-command review: docs/testing/maintenance-2026-11-07.md (18 November follow-up).
 // Gateway capacity/revocation review: the same follow-up and ADR 0123.
+// URL/cookie review: docs/testing/0.5.4-mobile-dependency-review-2026-11-28.md.
 const internalTextOverrides = new Map([
   [
     'src/routes/receive/+page.svelte',
@@ -36,7 +37,7 @@ const internalTextOverrides = new Map([
     '86a9b616c973fe9542d81ba8de8ca34c0c6e2dc5c20f7249a1bb574bf2b88d13'
   ],
   ['package.json', '4c46cc7021c78a0995a8e4859653a045ecdc862cf62c8c28261ccbdbc0827b06'],
-  ['src-tauri/Cargo.toml', '32416156d450506b10dbc29382d4723d226ec001ce38f62cc47c41994a449a2a'],
+  ['src-tauri/Cargo.toml', 'b9b173b89c548920b6dd02e69608602947eeb3d8a133525c20f712e2f793cc0b'],
   ['src-tauri/tauri.conf.json', 'dcfc61fef779c1a0df714a95c843b9dc42276381bbe066ef9a1c72266c38c56f'],
   ['src-tauri/src/lib.rs', '685e0df112f35055faf33fa13093ff0ef29449606016642223a3aa992d91f72d'],
   ['src-tauri/src/updates.rs', '8aae1d632077bd2bc92a0ee36be238e4a1dad563c36864ef670fca4d7034f0b8'],
