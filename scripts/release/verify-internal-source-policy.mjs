@@ -15,6 +15,7 @@ import {
 // Queued-command review: docs/testing/maintenance-2026-11-07.md (18 November follow-up).
 // Gateway capacity/revocation review: the same follow-up and ADR 0123.
 // URL/cookie review: docs/testing/0.5.4-mobile-dependency-review-2026-11-28.md.
+// Pending-key backup review: docs/testing/0.5.4-mobile-pending-key-backup-review-2026-11-28.md.
 const internalTextOverrides = new Map([
   [
     'src/routes/receive/+page.svelte',
@@ -39,9 +40,10 @@ const internalTextOverrides = new Map([
   ['package.json', '4c46cc7021c78a0995a8e4859653a045ecdc862cf62c8c28261ccbdbc0827b06'],
   ['src-tauri/Cargo.toml', 'b9b173b89c548920b6dd02e69608602947eeb3d8a133525c20f712e2f793cc0b'],
   ['src-tauri/tauri.conf.json', 'dcfc61fef779c1a0df714a95c843b9dc42276381bbe066ef9a1c72266c38c56f'],
-  ['src-tauri/src/lib.rs', '685e0df112f35055faf33fa13093ff0ef29449606016642223a3aa992d91f72d'],
+  ['src-tauri/src/lib.rs', '9df09f030eb70a8256ffc584308ffdf72f91f478ba8dc9f8b834973872dc51dd'],
   ['src-tauri/src/updates.rs', '8aae1d632077bd2bc92a0ee36be238e4a1dad563c36864ef670fca4d7034f0b8'],
   ['src/lib/config.ts', '1ebffa3adca16010cf2868ca1fbd2d3e5385b9e67927293e6683326d049f5f69'],
+  ['src/lib/wallet/tauri.ts', '12543d103e98989b840b5e120ad44c72e63f02f4756a6bf8af8a6763b79ddd36'],
   ['src-tauri/build.rs', 'a3fa09ed87523dffb865ec380e86c09be73a8c482d16273ced9facc5dd6e7985'],
   [
     'src-tauri/src/build_network.rs',
@@ -59,7 +61,7 @@ const internalTextOverrides = new Map([
   ['src-tauri/src/registry.rs', 'c94f4c70ea2f72fa74ef8350bb4f7751b24569d41eb6db7edee02af1dda84aa6'],
   [
     'src-tauri/src/secure_store.rs',
-    '2b6be467444dc413cb72f593fd2d87ffe3f649bc475ab934d56a32e05e0df915'
+    'd694f758b83eff2b5686bd71cc8453c5404c4b9e296cb0ac7c6ea84f38ec04f6'
   ],
   ['src-tauri/src/proposal.rs', '20a1b4b60af932819948b48c5405c38289b2c2693f73fd4fb94f1b1da601e0a0'],
   ['src-tauri/src/wallet.rs', '5bfad2188db6f07e5f77c8f8e79d711737abf124c74ad9f85528db860f2b79df'],
