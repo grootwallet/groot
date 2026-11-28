@@ -285,7 +285,11 @@
             </select></label
           >
         {/if}
-        <PasswordField bind:value={resumePin} label={translate($locale, 'Local app PIN')} />
+        <PasswordField
+          size="large"
+          bind:value={resumePin}
+          label={translate($locale, 'Local app PIN')}
+        />
         {#if resumeError}<WarningNotice
             tone="danger"
             icon
@@ -295,12 +299,14 @@
           />{/if}
         <div class="pending-actions">
           <Button
+            size="large"
             class="full"
             loading={busy}
             disabled={backupBusy || !selectedPendingSession || !resumePin}
             onclick={resumePendingPairing}>{translate($locale, 'Resume pairing')}</Button
           >
           <Button
+            size="large"
             variant="secondary"
             class="full"
             disabled={busy || backupBusy || !selectedPendingSession}
@@ -313,7 +319,7 @@
     {#if pendingPairingsLoaded && resumeError && pendingPairings.length === 0}
       <InstructionCard>
         <WarningNotice tone="danger" icon role="alert" ariaLive="polite" body={resumeError} />
-        <Button variant="secondary" class="full" onclick={loadPendingPairings}
+        <Button size="large" variant="secondary" class="full" onclick={loadPendingPairings}
           >{translate($locale, 'Try again')}</Button
         >
       </InstructionCard>
@@ -354,7 +360,7 @@
           >{translate($locale, 'Phone key fingerprint')} {response.fingerprint}</span
         >
       </div>
-      <PasswordField bind:value={pin} label={translate($locale, 'Local app PIN')} />
+      <PasswordField size="large" bind:value={pin} label={translate($locale, 'Local app PIN')} />
       {#if error}<WarningNotice
           tone="danger"
           icon
@@ -362,8 +368,12 @@
           ariaLive="polite"
           body={error}
         />{/if}
-      <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={awaitFinalPolicy}
-        >{translate($locale, 'Desktop scanned this phone key')}</Button
+      <Button
+        size="large"
+        class="full"
+        loading={busy}
+        disabled={backupBusy || !pin}
+        onclick={awaitFinalPolicy}>{translate($locale, 'Desktop scanned this phone key')}</Button
       >
     </InstructionCard>
   {:else}
@@ -390,9 +400,13 @@
         }}
       />
       {#if finalSessionId}
-        <PasswordField bind:value={pin} label={translate($locale, 'Local app PIN')} />
-        <Button class="full" loading={busy} disabled={backupBusy || !pin} onclick={completePairing}
-          >{translate($locale, 'Accept wallet policy')}</Button
+        <PasswordField size="large" bind:value={pin} label={translate($locale, 'Local app PIN')} />
+        <Button
+          size="large"
+          class="full"
+          loading={busy}
+          disabled={backupBusy || !pin}
+          onclick={completePairing}>{translate($locale, 'Accept wallet policy')}</Button
         >
       {/if}
     </InstructionCard>
@@ -409,6 +423,7 @@
           )}
         </p>
         <PasswordField
+          size="large"
           bind:value={backupPin}
           label={translate($locale, 'App PIN for saved phone backup')}
           disabled={busy || backupBusy}
@@ -422,6 +437,7 @@
           />{/if}
         {#if backupNotice}<p class="inline-success" role="status">{backupNotice}</p>{/if}
         <Button
+          size="large"
           variant="secondary"
           class="full"
           loading={backupBusy}
@@ -433,7 +449,7 @@
     </section>
   {/if}
 
-  <Button variant="secondary" class="full pairing-exit" href="/"
+  <Button size="large" variant="secondary" class="full pairing-exit" href="/"
     ><ArrowLeft size={16} />{translate($locale, 'Back to wallet')}</Button
   >
 </div>

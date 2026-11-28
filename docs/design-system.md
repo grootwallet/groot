@@ -31,6 +31,8 @@ Source-contract tests resolve imports and component/route styles through `readUi
 
 Desktop: 224px rail and centered content. Mobile: four navigation destinations, plus Policy for multisig. Review safe-area spacing and keyboard-safe actions at **1180×780** and **390×844** in both themes, including translated copy. Page content must not overflow horizontally; long tables/raw JSON scroll within their container.
 
+Retained phone pairing and staged-key recovery use the existing Button large variant (46px) and PasswordField large variant (44px input and visibility toggle). PasswordField defaults remain unchanged elsewhere; its private sizing belongs to the component, never route overrides of its internal selectors. Both variants retain normal credential binding, reveal controls and disabled states.
+
 Dialogs cover the usable window including desktop title-bar overlap, keep visible viewport padding and scroll their body. Hardware-signing dialogs are top-weighted on desktop; other dialogs center. Mobile uses the existing bottom sheet. Action grids respond to their card width without word fragmentation.
 
 One primary page title; no repetitive eyebrow/subtitle. Wallet Settings names the wallet. Build identity uses the existing shared copy control in rail, setup and Settings and must not cover actions.
