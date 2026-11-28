@@ -2,16 +2,24 @@
 
 Use this checklist with disposable Testnet4 bitcoin only. Record the desktop and iPhone commit shown in the build notes before starting. Never photograph recovery words or include wallet identifiers in a test report.
 
+## Desktop candidate and preserved mobile preview
+
+[ADR 0124](../adr/0124-desktop-candidate-and-retired-network-options.md) blocks fresh phone enrollment in the current desktop 0.5.4 candidate. New desktop invitations and fresh phone-key creation must be unavailable. Section 1 below is retained for a future exact-source, compatible desktop/iPhone preview from `codex/mobile-pairing`; it does not apply to this desktop candidate. Record both commits and use only an explicitly accepted internal build. Sections 3–5 retain the desktop Testnet4/Regtest offline Miniscript scope.
+
+For current desktop phone compatibility, start section 2 with an already completed, compatible paired wallet. Do not create a new pair as its prerequisite. If a disposable staged key is already present in the exact candidate's isolated data, open **Phone key saved → App PIN for saved phone backup → Show saved phone recovery words**. Test a wrong PIN, native-window cancellation and a correct-PIN retry; the PIN must clear, words must stay in the native window, and the same staged key must remain after restart without creating a wallet. Merely showing words must not mark the backup verified. If no staged key is available, record this case as pending rather than generating a new one in the desktop candidate.
+
+An already exported final-policy QR may complete only its exact matching staged session. A lost desktop session must remain explicitly incomplete; saved recovery words do not reconstruct that session or replace the complete public wallet policy. This scope clarification changes no BIP support or wallet, draft, credential, backup or encrypted-envelope format.
+
 ## What this test can approve
 
-- A Groot phone can join and sign for a **Standard multisig** wallet.
+- The preserved mobile preview can enroll a Groot phone for **Standard multisig**; the desktop candidate can test retained signing/recovery with an already completed pair.
 - Partner and Family continuity can exchange PSBTs with an independently verified, compatible offline signer on Testnet4.
 
 It cannot approve phone signers for Partner or Family continuity, direct USB signing for delayed policies, Mainnet continuity, or an entire hardware family. Miniscript candidates must still be certified by exact model, firmware and transport. Coldcard and Trezor are unsupported for delayed policies in this integration.
 
 ## 1. Pair a phone
 
-Prepare one unlocked iPhone in Developer Mode and the matching desktop candidate. Select **Testnet4** on both.
+Mobile-preview branch only: prepare one unlocked iPhone in Developer Mode and the matching accepted desktop preview from `codex/mobile-pairing`. Select **Testnet4** on both.
 
 1. On desktop, choose **Add wallet → Create multisig → Standard → 2 of 3**. Give the wallet a test name and continue to signers.
 2. Choose **Add a Groot phone**. Desktop displays an invitation QR and a six-digit comparison code.
@@ -28,6 +36,8 @@ Prepare one unlocked iPhone in Developer Mode and the matching desktop candidate
 13. Compare the 2-of-3 policy and first receive address in **Policy** on both devices before funding. Lock and restart both apps; the same wallet must return on both.
 
 ## 2. Sign with the paired phone
+
+For the current desktop candidate, use an already completed compatible pair with its verified policy and recovery material. Fresh pairing in section 1 is not a desktop acceptance step.
 
 1. Fund the wallet with a small amount of disposable Testnet4 bitcoin.
 2. On desktop, prepare a small payment. Review the recipient, amount, fee, change, and proposal identity before displaying its unsigned PSBT QR.

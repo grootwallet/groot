@@ -34,8 +34,8 @@ Keep screenshots, SBOMs, coverage output and performance measurements as untrack
 
 ## Mobile and Continuity
 
-Internal iOS Testnet4 tests cover native capability guards, pairing, complete-prevout PSBT review, bounded QR responses, stale results and key-access ordering. The isolated archive proves compilation and linked-network identity only. Physical camera, background/lock, backup/recovery and returned-signature exchange follow [the human checklist](testing/post-5.3-phone-miniscript-human.md).
+Under [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md), current desktop acceptance covers existing paired-wallet signing/recovery and saved staged-key native backup; fresh enrollment is blocked. Fresh pairing and mobile layout acceptance belong to an exact compatible `codex/mobile-pairing` preview. Internal iOS Testnet4 tests cover native capability guards, pairing, complete-prevout PSBT review, bounded QR responses, stale results and key-access ordering. The isolated archive proves compilation and linked-network identity only. Physical camera, background/lock, backup/recovery and returned-signature exchange follow [the human checklist](testing/post-5.3-phone-miniscript-human.md).
 
-Real-Core scenarios cover funded phone-sign/desktop-merge/broadcast and fixed Continuity roles, maturity, reorg, restoration and renewal. They do not certify a signer model or transport. Phone enrollment stays Standard-only; delayed policies keep USB signing blocked.
+Real-Core scenarios cover funded phone-sign/desktop-merge/broadcast and fixed Continuity roles, maturity, reorg, restoration and renewal. They do not certify a signer model or transport. Fresh enrollment remains Standard-only in that preserved mobile preview; the desktop candidate does not offer it, and delayed policies keep USB signing blocked.
 
 The [maintenance record](testing/maintenance-2026-11-07.md) and [CI acceptance record](testing/ci-efficiency-proposal-2026-11-07.md) record their respective checks. Earlier candidate records retain their original scope and source identity. Never carry a passing result forward solely because a later build has the same version.
