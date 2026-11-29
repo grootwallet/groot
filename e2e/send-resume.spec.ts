@@ -2,6 +2,84 @@ import { expect, test } from '@playwright/test';
 
 const address = 'bcrt1qreceiver0000000000000000000000000000000';
 
+test('multisig prototype preview preserves the selected software draft without draft access', async ({
+  page
+}) => {
+  await page.goto('/multisig');
+  await expect(page.getByRole('link', { name: 'Send', exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    const { walletService, isPrototypeWallet } = await import('/src/lib/wallet/index.ts');
+    if (!isPrototypeWallet)
+      throw new Error('This compatibility control requires the browser prototype');
+    const registry = await walletService.profiles();
+    const walletId = registry.selectedWalletId!;
+    if (registry.wallets.find((profile) => profile.id === walletId)?.kind !== 'single_key')
+      throw new Error('The compatibility control must keep the software wallet selected');
+    const originalRead = walletService.paymentDraft.bind(walletService);
+    const originalSave = walletService.savePaymentDraft.bind(walletService);
+    const originalClear = walletService.clearPaymentDraft.bind(walletService);
+    await originalSave({
+      walletId,
+      kind: 'single_key',
+      address: 'synthetic-protected-software-recipient',
+      labels: ['Synthetic protected software draft'],
+      amount: '7000',
+      stage: 2,
+      selectedCoins: [],
+      automaticStrategy: 'balanced',
+      speed: 'custom',
+      customFee: '7'
+    });
+    const before = JSON.stringify(await originalRead(walletId));
+    const calls = { read: 0, save: 0, clear: 0 };
+    walletService.paymentDraft = (...args) => {
+      ++calls.read;
+      return originalRead(...args);
+    };
+    walletService.savePaymentDraft = (...args) => {
+      ++calls.save;
+      return originalSave(...args);
+    };
+    walletService.clearPaymentDraft = (...args) => {
+      ++calls.clear;
+      return originalClear(...args);
+    };
+    Object.assign(window, {
+      prototypeDraftObservation: async () => ({
+        before,
+        after: JSON.stringify(await originalRead(walletId)),
+        selectedWalletId: (await walletService.profiles()).selectedWalletId,
+        expectedWalletId: walletId,
+        calls: { ...calls }
+      })
+    });
+  });
+  await page.getByRole('link', { name: 'Send', exact: true }).click();
+  await page.getByLabel('Bitcoin address').fill(address);
+  await page.getByLabel('Payment label').fill('Synthetic ephemeral multisig preview');
+  await page.getByRole('button', { name: 'Continue to amount', exact: true }).click();
+  await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Discard draft', exact: true })).toHaveCount(0);
+  await page.getByLabel('Amount', { exact: true }).fill('5000');
+  const inspect = () => page.evaluate(() => (window as any).prototypeDraftObservation());
+  const live = await inspect();
+  expect(live.after).toBe(live.before);
+  expect(live.selectedWalletId).toBe(live.expectedWalletId);
+  expect(live.calls).toEqual({ read: 0, save: 0, clear: 0 });
+  if (test.info().project.name === 'mobile') {
+    await page.locator('.mobile-nav').getByRole('link', { name: 'Settings', exact: true }).click();
+  } else {
+    await page
+      .getByRole('complementary')
+      .getByRole('link', { name: 'Settings', exact: true })
+      .click();
+  }
+  await expect(page).toHaveURL(/\/settings$/);
+  const afterTeardown = await inspect();
+  expect(afterTeardown.after).toBe(afterTeardown.before);
+  expect(afterTeardown.calls).toEqual({ read: 0, save: 0, clear: 0 });
+});
+
 for (const multisig of [false, true]) {
   test(`${multisig ? 'multisig' : 'software'} saved payment opens without new fee or coin reads`, async ({
     page

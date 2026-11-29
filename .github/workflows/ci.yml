@@ -238,6 +238,16 @@ jobs:
           node ../scripts/quality/glib-variant-regression.mjs
       - run: cargo install cargo-audit --locked --version 0.22.2
       - run: cargo audit --file Cargo.lock
+      - name: Retain optimized GLib evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: glib-regression-${{ github.sha }}
+          path: |
+            /tmp/groot-glib-regression-*/cargo-artifacts.jsonl
+            /tmp/groot-glib-regression-*/receipt.json
+          if-no-files-found: warn
+          retention-days: 14
 
   rust-coverage:
     runs-on: ubuntu-latest

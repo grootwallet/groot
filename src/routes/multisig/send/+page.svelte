@@ -43,6 +43,7 @@
   import { coldcardPolicyFilename, psbtFilename, readTransferFile } from '$lib/transfer';
   import {
     feeRate,
+    isPrototypeWallet,
     sats,
     walletService,
     WalletError,
@@ -801,13 +802,19 @@
       delayedSpendMode ||
       walletLoading ||
       walletLoadError ||
-      !draftWalletId
+      (!draftWalletId && !isPrototypeWallet)
     )
       return;
-    savingDraft = true;
     error = '';
     selectedLabels = submissionLabels;
     label = '';
+    // The browser prototype can browse this route with a single-key wallet
+    // selected. Keep that preview ephemeral; never save against another wallet.
+    if (!draftWalletId) {
+      draftStep = 2;
+      return;
+    }
+    savingDraft = true;
     const result = await saveCurrentDraft(2);
     if (!result) return;
     savingDraft = false;

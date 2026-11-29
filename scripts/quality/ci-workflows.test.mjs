@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -658,6 +667,16 @@ test('Linux audits exercise the exact optimized GLib backport without rebuilding
   const fetch = step.run.indexOf('cargo fetch --locked');
   assert.ok(fetch >= 0);
   assert.ok(fetch < step.run.indexOf('glib-variant-regression.mjs'));
+  const evidence = ci.jobs['rust-audit'].steps.find(
+    (entry) => entry.name === 'Retain optimized GLib evidence'
+  );
+  assert.equal(evidence.if, 'always()');
+  assert.equal(evidence.uses, 'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f');
+  assert.equal(
+    evidence.with.path,
+    '/tmp/groot-glib-regression-*/cargo-artifacts.jsonl\n/tmp/groot-glib-regression-*/receipt.json\n'
+  );
+  assert.equal(evidence.with['retention-days'], 14);
   const fixture = {
     packages: [
       {
@@ -688,6 +707,68 @@ test('Linux audits exercise the exact optimized GLib backport without rebuilding
   assert.match(source, /'build',\s*'--locked',\s*'--release',\s*'--lib',\s*'-p',\s*'glib'/);
   assert.match(source, /'opt-level=3'/);
   assert.match(source, /timeout: 30_000/);
+});
+
+test('GLib selection accepts primary Cargo libraries and rejects ambiguous or foreign outputs', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'groot-glib-artifact-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'groot-foreign-artifact-')));
+  const packageId = 'path+file:///reviewed/src-tauri/vendor/glib#0.18.5';
+  const message = (filenames, patch = {}) =>
+    JSON.stringify({
+      reason: 'compiler-artifact',
+      package_id: packageId,
+      target: { name: 'glib', kind: ['lib'] },
+      filenames,
+      ...patch
+    });
+  try {
+    const primary = join(directory, 'libglib.rlib');
+    const hashed = join(directory, 'libglib-0123456789abcdef.rlib');
+    const foreign = join(outside, 'libglib.rlib');
+    for (const path of [primary, hashed, foreign]) writeFileSync(path, 'fixture artifact');
+    // Cargo 1.97 emits the primary --lib rlib without a hash and a hashed rmeta.
+    assert.equal(
+      selectCompiledGlib(
+        message([primary, join(directory, 'libglib-0123456789abcdef.rmeta')]),
+        packageId,
+        directory
+      ),
+      primary
+    );
+    assert.equal(selectCompiledGlib(message([hashed]), packageId, directory), hashed);
+    for (const patch of [
+      { package_id: 'registry+https://github.com/rust-lang/crates.io-index#glib@0.18.5' },
+      { target: { name: 'other', kind: ['lib'] } },
+      { target: { name: 'glib', kind: ['bin'] } },
+      { reason: 'build-finished' }
+    ])
+      assert.throws(
+        () => selectCompiledGlib(message([primary], patch), packageId, directory),
+        /exactly one/
+      );
+    for (const filenames of [
+      [primary, hashed],
+      [join(directory, 'libglib-0123456789abcdef.rmeta')],
+      [join(directory, 'libother.rlib')]
+    ])
+      assert.throws(
+        () => selectCompiledGlib(message(filenames), packageId, directory),
+        /exactly one/
+      );
+    assert.throws(
+      () => selectCompiledGlib(message([foreign]), packageId, directory),
+      /isolated Cargo output/
+    );
+    const link = join(directory, 'libglib-feedface.rlib');
+    symlinkSync(primary, link);
+    assert.throws(
+      () => selectCompiledGlib(message([link]), packageId, directory),
+      /isolated Cargo output/
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 test('internal packages use structured release-stop validation and preserve Windows coverage', () => {

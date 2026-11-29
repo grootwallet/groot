@@ -36,7 +36,7 @@ export function selectCompiledGlib(output, packageId, cache) {
         entry.target.kind.includes('lib')
     )
     .flatMap((entry) =>
-      entry.filenames.filter((path) => /[/\\]libglib-[a-f0-9]+\.rlib$/.test(path))
+      entry.filenames.filter((path) => /[/\\]libglib(?:-[a-f0-9]+)?\.rlib$/.test(path))
     );
   if (candidates.length !== 1) throw new Error('Cargo must emit exactly one patched GLib library');
   const path = realpathSync(candidates[0]);
