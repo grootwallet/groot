@@ -48,7 +48,7 @@ jobs:
           workspaces: ${{ steps.parser-cache-paths.outputs.workspaces }}
           key: parser-asan-v1-nightly-2026-10-22-cargo-fuzz-0.13.2
           cache-workspace-crates: false
-          save-if: ${{ success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
       - name: Install isolated test tooling
         run: |
           cargo install cargo-fuzz --version 0.13.2 --locked --root "$RUNNER_TEMP/fuzz-tools"

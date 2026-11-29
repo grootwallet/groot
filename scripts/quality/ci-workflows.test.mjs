@@ -454,7 +454,7 @@ test('CI uses one full frontend coverage pass and keeps native obligations', () 
   const native = runs(ordinaryRust).join('\n');
   const audit = ci.jobs['rust-audit'];
   assert.deepEqual(runs(audit), [
-    'sudo apt-get update\nsudo apt-get install --no-install-recommends -y libglib2.0-dev\nnode ../scripts/quality/glib-variant-regression.mjs\n',
+    'sudo apt-get update\nsudo apt-get install --no-install-recommends -y libglib2.0-dev\ncargo fetch --locked\nnode ../scripts/quality/glib-variant-regression.mjs\n',
     'cargo install cargo-audit --locked --version 0.22.2',
     'cargo audit --file Cargo.lock'
   ]);
@@ -489,7 +489,7 @@ test('ordinary and instrumented caches cannot include workspace or packaged app 
   assert.notEqual(caches[0].with.key, caches[1].with.key);
   assert.equal(
     caches[0].with['save-if'],
-    "${{ success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && matrix.lane == 'test' }}"
+    "${{ (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && matrix.lane == 'test' }}"
   );
   assert.deepEqual(caches.map((step) => step.with.workspaces).sort(), [
     'src-tauri -> target/coverage',
@@ -509,7 +509,7 @@ test('ordinary and instrumented caches cannot include workspace or packaged app 
 
 test('dependency caches save only successful trusted main or same-repository PR results', () => {
   const base =
-    "success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))";
+    "(github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))";
   for (const [job, lane] of [
     [ci.jobs.rust, true],
     [ci.jobs['rust-coverage'], false],
@@ -518,10 +518,13 @@ test('dependency caches save only successful trusted main or same-repository PR 
     const cache = job.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
     const expression = '${{ ' + base + (lane ? " && matrix.lane == 'test'" : '') + ' }}';
     assert.equal(cache.with['save-if'], expression);
+    // This reviewed action's post-if requires successful jobs unless explicitly
+    // opted into failure caching. Status functions are invalid in with inputs.
+    assert.equal(cache.uses, 'Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32');
     assert.equal(cache.with['cache-workspace-crates'], false);
     assert.equal(cache.with['cache-on-failure'] ?? false, false);
     // Evaluate only the exact allowlisted expression after the equality check.
-    const allowed = Function('github', 'matrix', 'success', 'return ' + expression.slice(3, -2));
+    const allowed = Function('github', 'matrix', 'return ' + expression.slice(3, -2));
     for (const fixture of [
       {
         event: 'push',
@@ -565,20 +568,45 @@ test('dependency caches save only successful trusted main or same-repository PR 
         repository: 'grootwallet/groot',
         event: { pull_request: { head: { repo: { full_name: fixture.source } } } }
       };
-      assert.equal(
-        allowed(github, { lane: 'test' }, () => fixture.success),
-        fixture.result
-      );
-      if (lane)
-        assert.equal(
-          allowed(github, { lane: 'checks' }, () => fixture.success),
-          false
-        );
+      assert.equal(fixture.success && allowed(github, { lane: 'test' }), fixture.result);
+      if (lane) assert.equal(fixture.success && allowed(github, { lane: 'checks' }), false);
     }
   }
   assert.deepEqual(fuzz.permissions, { contents: 'read' });
   assert.equal(fuzz.on.pull_request_target, undefined);
   assert.ok(fuzz.on.pull_request.paths.includes('scripts/quality/fuzz-campaigns*.mjs'));
+});
+
+test('action inputs reject status functions that GitHub permits only in conditional contexts', () => {
+  const check = (document) => {
+    for (const job of Object.values(document.jobs))
+      for (const step of job.steps ?? [])
+        for (const value of Object.values(step.with ?? {}))
+          if (typeof value === 'string')
+            for (const expression of value.matchAll(/\$\{\{([\s\S]*?)\}\}/g))
+              assert.doesNotMatch(expression[1], /\b(?:success|failure|cancelled|always)\s*\(/);
+  };
+  for (const document of [ci, fuzz, internal]) check(document);
+  for (const status of ['success', 'failure', 'cancelled', 'always'])
+    assert.throws(() =>
+      check({ jobs: { fixture: { steps: [{ with: { 'save-if': '${{ ' + status + '() }}' } }] } } })
+    );
+  assert.doesNotThrow(() =>
+    check({
+      jobs: {
+        fixture: {
+          steps: [
+            {
+              with: {
+                description: 'literal success()',
+                'save-if': "${{ github.ref == 'refs/heads/main' }}"
+              }
+            }
+          ]
+        }
+      }
+    })
+  );
 });
 
 test('fuzz dependency caches resolve external targets under the application workspace boundary', () => {
@@ -627,6 +655,9 @@ test('Linux audits exercise the exact optimized GLib backport without rebuilding
   );
   assert.ok(step);
   assert.match(step.run, /libglib2\.0-dev/);
+  const fetch = step.run.indexOf('cargo fetch --locked');
+  assert.ok(fetch >= 0);
+  assert.ok(fetch < step.run.indexOf('glib-variant-regression.mjs'));
   const fixture = {
     packages: [
       {

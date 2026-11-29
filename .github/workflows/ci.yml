@@ -176,7 +176,7 @@ jobs:
           workspaces: src-tauri -> target/normal
           key: ordinary-v2-audit-0.22.2
           cache-workspace-crates: false
-          save-if: ${{ success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && matrix.lane == 'test' }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && matrix.lane == 'test' }}
       - run: cargo fmt --check
         if: matrix.lane == 'checks'
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -234,6 +234,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libglib2.0-dev
+          cargo fetch --locked
           node ../scripts/quality/glib-variant-regression.mjs
       - run: cargo install cargo-audit --locked --version 0.22.2
       - run: cargo audit --file Cargo.lock
@@ -259,7 +260,7 @@ jobs:
           workspaces: src-tauri -> target/coverage
           key: coverage-v2-llvm-cov-0.8.7
           cache-workspace-crates: false
-          save-if: ${{ success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
       - name: Provision Linux, locked coverage tooling, and checksum-pinned Core
         run: |
           set -euo pipefail
