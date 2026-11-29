@@ -6939,6 +6939,11 @@ fn sync_wallet_with_core(
                 break;
             };
             ensure_foreground_sync_not_cancelled(cancel)?;
+            core_blocks::validate_witness_commitment_at_height(
+                &block.block,
+                network(),
+                block.block_height(),
+            )?;
             wallet
                 .apply_block_connected_to(&block.block, block.block_height(), block.connected_to())
                 .map_err(internal)?;
@@ -7212,6 +7217,11 @@ fn full_rescan_loaded_wallet(
                 "Recovery scan cancelled. Start a new scan when you are ready.",
             ));
         }
+        core_blocks::validate_witness_commitment_at_height(
+            &block.block,
+            network(),
+            block.block_height(),
+        )?;
         wallet
             .apply_block_connected_to(&block.block, block.block_height(), block.connected_to())
             .map_err(internal)?;

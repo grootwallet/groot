@@ -17,7 +17,7 @@
 - Receive addresses and permanent labels commit atomically; unused-only discard never stops monitoring.
 - Send/replacement/CPFP review comes from the actual persisted PSBT. Recheck canonical inputs/change/signatures, eligibility, exact revision and confirmation races before finalization/broadcast. Accepted broadcast survives later local-recording failure.
 - Compile Mainnet policy and retain former-ceiling boundary cases, Bitcoin supply bounds, fee protection and specific translated failures (ADR 0099).
-- Sync verifies network/genesis, consent, bounded data, complete-history availability, cancellation, reorg, restart and atomic completion. Streamed bodies require expected hash/parent, Merkle/witness/weight checks and final active-target verification. This is body integrity, not independent full consensus validation.
+- Sync verifies network/genesis, consent, bounded data, complete-history availability, cancellation, reorg, restart and atomic completion. Streamed bodies require expected hash/parent, Merkle root, no duplicate transaction IDs, activation-aware witness commitment, weight bound and final active-target verification. Stripped-witness and duplicate-body responses must fail before wallet persistence. This is body integrity, not independent full consensus validation.
 - UI has durable inline results plus toast, loading/empty/offline/retry states, EN/FR/ES, both themes, 1180×780 and 390×844, and keyboard/safe-bottom spacing.
 - Harnesses reject missing/skipped aggregate jobs, incomplete shard inventory, mixed approval failures and weakened coverage. Source/release boundary tests remain meaningful controls.
 

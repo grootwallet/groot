@@ -66,7 +66,7 @@ const internalTextOverrides = new Map([
     'd694f758b83eff2b5686bd71cc8453c5404c4b9e296cb0ac7c6ea84f38ec04f6'
   ],
   ['src-tauri/src/proposal.rs', '20a1b4b60af932819948b48c5405c38289b2c2693f73fd4fb94f1b1da601e0a0'],
-  ['src-tauri/src/wallet.rs', 'a59706b46b0a55948aae23adabcc001948e1d08a3cd789f8d0a8e868556ed704'],
+  ['src-tauri/src/wallet.rs', 'b3b91bbd57a798bec1e3c2a13e4d7c26a67cb18cb773cd2d1b71e3caace73860'],
   [
     'src-tauri/src/wallet/export_commands.rs',
     '81221e759733bf6f905f8386c420b0b587a9c815fbda2dec87a5a9402f3a5998'
