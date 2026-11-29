@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
@@ -62,6 +62,30 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 
+export function regressionCompilerArguments(library, output, executable, fixture) {
+  const path = join(output, 'release', 'deps');
+  const dependencies = realpathSync(path);
+  if (!lstatSync(path).isDirectory() || lstatSync(path).isSymbolicLink() || dependencies !== path)
+    throw new Error('GLib dependencies must stay in the isolated Cargo output');
+  return [
+    '--edition=2021',
+    '--test',
+    fixture,
+    '-C',
+    'opt-level=3',
+    '-C',
+    'debug-assertions=yes',
+    '-C',
+    'overflow-checks=yes',
+    '--extern',
+    `glib=${library}`,
+    '-L',
+    `dependency=${dependencies}`,
+    '-o',
+    executable
+  ];
+}
+
 export function regression() {
   if (process.platform !== 'linux') throw new Error('The native GLib regression requires Linux');
   const output = realpathSync(mkdtempSync(join(tmpdir(), 'groot-glib-regression-')));
@@ -89,23 +113,13 @@ export function regression() {
   writeFileSync(join(output, 'cargo-artifacts.jsonl'), built);
   const library = selectCompiledGlib(built, packageId, output);
   const executable = join(output, 'variant-iter-regression');
-  run('rustc', [
-    '--edition=2021',
-    '--test',
-    join(root, 'scripts/quality/fixtures/glib-variant-iter-regression.rs'),
-    '-C',
-    'opt-level=3',
-    '-C',
-    'debug-assertions=yes',
-    '-C',
-    'overflow-checks=yes',
-    '--extern',
-    `glib=${library}`,
-    '-L',
-    `dependency=${dirname(library)}`,
-    '-o',
-    executable
-  ]);
+  const compilerArguments = regressionCompilerArguments(
+    library,
+    output,
+    executable,
+    join(root, 'scripts/quality/fixtures/glib-variant-iter-regression.rs')
+  );
+  run('rustc', compilerArguments);
   const result = run(executable, ['--nocapture'], { timeout: 30_000 });
   process.stdout.write(result);
   if (digest(source) !== before) throw new Error('The GLib backport changed during validation');
@@ -116,6 +130,7 @@ export function regression() {
     library,
     librarySha256: digest(library),
     buildArguments,
+    compilerArguments,
     optimized: true,
     debugAssertions: true,
     overflowChecks: true,

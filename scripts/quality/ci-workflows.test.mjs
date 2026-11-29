@@ -3,11 +3,14 @@ import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +19,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import { selectCiValidationScript } from './ci-validation-mode.mjs';
-import { assertPatchedGlib, selectCompiledGlib } from './glib-variant-regression.mjs';
+import {
+  assertPatchedGlib,
+  regressionCompilerArguments,
+  selectCompiledGlib
+} from './glib-variant-regression.mjs';
 import {
   REQUIRED_BROWSER_SHARDS,
   assertBrowserShardPlan,
@@ -763,6 +770,111 @@ test('GLib selection accepts primary Cargo libraries and rejects ambiguous or fo
     symlinkSync(primary, link);
     assert.throws(
       () => selectCompiledGlib(message([link]), packageId, directory),
+      /isolated Cargo output/
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('GLib compiler invocation links Cargo primary output with transitive and proc-macro dependencies', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'groot-glib-link-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'groot-glib-link-outside-')));
+  const run = (command, args) => {
+    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 30_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const write = (path, content) => {
+    const full = join(directory, path);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content);
+  };
+  try {
+    assert.match(run('rustc', ['--version']), /^rustc 1\.97\.1 /);
+    write(
+      'Cargo.toml',
+      `[package]\nname = "glib"\nversion = "0.18.5"\nedition = "2021"\n[dependencies]\nprobe_dep = { path = "dep" }\nprobe_macro = { path = "macro" }\n[profile.release]\ncodegen-units = 1\nlto = "thin"\nstrip = "symbols"\n`
+    );
+    write(
+      'src/lib.rs',
+      'pub use probe_macro::zero; pub fn linked() -> u32 { probe_dep::value() + probe_macro::zero!() }\n'
+    );
+    write('dep/Cargo.toml', '[package]\nname = "probe_dep"\nversion = "0.0.0"\nedition = "2021"\n');
+    write('dep/src/lib.rs', 'pub fn value() -> u32 { 42 }\n');
+    write(
+      'macro/Cargo.toml',
+      '[package]\nname = "probe_macro"\nversion = "0.0.0"\nedition = "2021"\n[lib]\nproc-macro = true\n'
+    );
+    write(
+      'macro/src/lib.rs',
+      'use proc_macro::TokenStream; #[proc_macro] pub fn zero(_:TokenStream)->TokenStream { "0".parse().unwrap() }\n'
+    );
+    write(
+      'fixture.rs',
+      '#[test] fn transitive_link() { assert_eq!(glib::linked() + glib::zero!(),42); }\n'
+    );
+    const manifest = join(directory, 'Cargo.toml');
+    const output = join(directory, 'output');
+    run('cargo', ['generate-lockfile', '--offline', '--manifest-path', manifest]);
+    const built = run('cargo', [
+      'build',
+      '--locked',
+      '--offline',
+      '--release',
+      '--lib',
+      '--manifest-path',
+      manifest,
+      '--target-dir',
+      output,
+      '--message-format=json'
+    ]);
+    const artifact = built
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .find((entry) => entry.reason === 'compiler-artifact' && entry.target?.name === 'glib');
+    assert.ok(artifact);
+    const library = selectCompiledGlib(built, artifact.package_id, output);
+    assert.equal(library, join(output, 'release', 'libglib.rlib'));
+    const executable = join(directory, 'regression');
+    const args = regressionCompilerArguments(
+      library,
+      output,
+      executable,
+      join(directory, 'fixture.rs')
+    );
+    assert.ok(args.includes(`glib=${library}`));
+    assert.ok(args.includes(`dependency=${join(output, 'release', 'deps')}`));
+    for (const option of ['opt-level=3', 'debug-assertions=yes', 'overflow-checks=yes'])
+      assert.ok(args.includes(option));
+    const oldArgs = args.map((arg) =>
+      arg === `dependency=${join(output, 'release', 'deps')}`
+        ? `dependency=${join(output, 'release')}`
+        : arg
+    );
+    const rejected = spawnSync('rustc', oldArgs, { encoding: 'utf8', timeout: 30_000 });
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /E0463|can't find crate/);
+    run('rustc', args);
+    assert.match(run(executable, ['--nocapture']), /1 passed; 0 failed/);
+    const dependencies = join(output, 'release', 'deps');
+    const retained = join(output, 'release', 'retained-deps');
+    renameSync(dependencies, retained);
+    for (const target of [retained, outside]) {
+      symlinkSync(target, dependencies);
+      assert.throws(
+        () =>
+          regressionCompilerArguments(library, output, executable, join(directory, 'fixture.rs')),
+        /isolated Cargo output/
+      );
+      unlinkSync(dependencies);
+    }
+    writeFileSync(dependencies, 'not a directory');
+    assert.throws(
+      () => regressionCompilerArguments(library, output, executable, join(directory, 'fixture.rs')),
       /isolated Cargo output/
     );
   } finally {
