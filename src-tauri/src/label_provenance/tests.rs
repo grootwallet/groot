@@ -60,6 +60,7 @@ fn compare(wallet: &Wallet, old: &Connection, new: &Connection, time: u64) {
     legacy_reconcile_wallet_outputs(wallet, old, time).unwrap();
     reconcile_wallet_outputs(wallet, new, time).unwrap();
     assert_eq!(persisted_rows(old), persisted_rows(new));
+    let context = summary_context(new).unwrap();
     for tx in wallet.transactions() {
         for (vout, output) in tx.tx_node.tx.output.iter().enumerate() {
             if wallet
@@ -68,8 +69,11 @@ fn compare(wallet: &Wallet, old: &Connection, new: &Connection, time: u64) {
             {
                 let outpoint = format!("{}:{vout}", tx.tx_node.txid);
                 assert_eq!(
-                    serde_json::to_value(output_summary(old, &outpoint).unwrap()).unwrap(),
-                    serde_json::to_value(output_summary(new, &outpoint).unwrap()).unwrap()
+                    serde_json::to_value(legacy_output_summary(old, &outpoint).unwrap()).unwrap(),
+                    serde_json::to_value(
+                        output_summary_with_context(new, &outpoint, &context).unwrap()
+                    )
+                    .unwrap()
                 );
             }
         }
@@ -581,4 +585,414 @@ fn legacy_reconcile_wallet_outputs(
         [],
     )?;
     Ok(())
+}
+
+// Read oracles retained from immutable 8a64ea15, independently of the bulk maps.
+fn legacy_output_summary(
+    db: &Connection,
+    outpoint: &str,
+) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
+    let links = cluster_links(db)?;
+    let lineage = db
+        .query_row(
+            "SELECT context, provenance_state, address_reused, source_txid FROM groot_output_lineage WHERE outpoint = ?1",
+            params![outpoint],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((context, state, address_reused, source_transaction_id)) = lineage else {
+        return Ok(ProvenanceSummaryDto::unknown("unknown"));
+    };
+    let labels = {
+        let mut statement = db.prepare(
+            "SELECT label.label_id, label.text, 'receive'
+             FROM groot_output_provenance provenance
+             JOIN groot_labels label ON label.label_id = provenance.label_id
+             WHERE provenance.outpoint = ?1 ORDER BY label.created_at, label.label_id",
+        )?;
+        let labels = statement
+            .query_map(params![outpoint], |row| {
+                Ok(PermanentLabelDto {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    origin: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        labels
+    };
+    let clusters = legacy_source_provenance(db, outpoint)?.clusters;
+    let source_intent_label = payment_label_for_txid(db, &source_transaction_id)?;
+    let source_outpoints = {
+        let mut statement = db.prepare(
+            "SELECT outpoint FROM groot_transaction_inputs WHERE txid = ?1 ORDER BY outpoint",
+        )?;
+        let rows = statement
+            .query_map(params![source_transaction_id], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    Ok(ProvenanceSummaryDto {
+        state: match state.as_str() {
+            "known" => ProvenanceState::Known,
+            "mixed" => ProvenanceState::Mixed,
+            _ => ProvenanceState::Unknown,
+        },
+        context,
+        labels,
+        cluster_count: connected_cluster_count(&clusters, &links),
+        address_reused,
+        source_transaction_id: Some(source_transaction_id),
+        source_intent_label,
+        source_outpoints,
+    })
+}
+
+fn legacy_funding_summary(
+    db: &Connection,
+    outpoints: &[String],
+) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
+    let links = cluster_links(db)?;
+    let sources = outpoints
+        .iter()
+        .map(|outpoint| legacy_source_provenance(db, outpoint))
+        .collect::<Result<Vec<_>, _>>()?;
+    let derived = derive_change_provenance(&sources);
+    let mut labels = Vec::new();
+    for label_id in &derived.labels {
+        if let Some(label) = db
+            .query_row(
+                "SELECT label_id, text, 'receive' FROM groot_labels WHERE label_id = ?1",
+                params![label_id],
+                |row| {
+                    Ok(PermanentLabelDto {
+                        id: row.get(0)?,
+                        text: row.get(1)?,
+                        origin: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            labels.push(label);
+        }
+    }
+    Ok(ProvenanceSummaryDto {
+        state: derived.state,
+        context: "funding".to_owned(),
+        labels,
+        cluster_count: connected_cluster_count(&derived.clusters, &links),
+        address_reused: outpoints.iter().any(|outpoint| {
+            db.query_row(
+                "SELECT address_reused FROM groot_output_lineage WHERE outpoint = ?1",
+                params![outpoint],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        }),
+        source_transaction_id: None,
+        source_intent_label: None,
+        source_outpoints: Vec::new(),
+    })
+}
+
+fn legacy_transaction_funding_summary(
+    db: &Connection,
+    txid: &str,
+) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
+    let outpoints = {
+        let mut statement = db.prepare(
+            "SELECT outpoint FROM groot_transaction_inputs WHERE txid = ?1 ORDER BY outpoint",
+        )?;
+        let rows = statement
+            .query_map(params![txid], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    legacy_funding_summary(db, &outpoints)
+}
+
+#[test]
+fn bulk_summaries_match_frozen_reads_for_missing_orphan_unknown_and_corrupt_sources() {
+    for state in [None, Some("unknown"), Some("known"), Some("mixed")] {
+        for label_count in [0, 1, 3] {
+            for cluster_count in [0, 1, 4] {
+                let db = fixture_db();
+                db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+                if let Some(state) = state {
+                    db.execute("INSERT INTO groot_output_lineage(outpoint,source_txid,context,provenance_state) VALUES('synthetic:0','synthetic','received',?1)", [state]).unwrap();
+                }
+                for index in 0..label_count {
+                    db.execute(
+                        "INSERT INTO groot_output_provenance VALUES('synthetic:0',?1)",
+                        [format!("label-{index}")],
+                    )
+                    .unwrap();
+                }
+                for index in 0..cluster_count {
+                    db.execute(
+                        "INSERT INTO groot_output_clusters VALUES('synthetic:0',?1)",
+                        [format!("cluster-{index}")],
+                    )
+                    .unwrap();
+                }
+                db.execute(
+                    "INSERT INTO groot_transaction_inputs VALUES('spend','synthetic:0')",
+                    [],
+                )
+                .unwrap();
+                let context = summary_context(&db).unwrap();
+                for (expected, actual) in [
+                    (
+                        legacy_output_summary(&db, "synthetic:0"),
+                        output_summary_with_context(&db, "synthetic:0", &context),
+                    ),
+                    (
+                        legacy_funding_summary(&db, &["synthetic:0".into(), "absent:0".into()]),
+                        funding_summary_with_context(
+                            &db,
+                            &["synthetic:0".into(), "absent:0".into()],
+                            &context,
+                        ),
+                    ),
+                    (
+                        legacy_transaction_funding_summary(&db, "spend"),
+                        transaction_funding_summary_with_context(&db, "spend", &context),
+                    ),
+                ] {
+                    match (expected, actual) {
+                        (Ok(expected), Ok(actual)) => assert_eq!(actual, expected),
+                        (Err(expected), Err(actual)) => {
+                            assert_eq!(actual.to_string(), expected.to_string())
+                        }
+                        (expected, actual) => {
+                            panic!("bulk read mismatch: {expected:?} / {actual:?}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bulk_reads_are_connection_bound_lazy_about_unused_corruption_and_fresh_per_operation() {
+    let db = fixture_db();
+    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    db.execute("INSERT INTO groot_output_lineage(outpoint,source_txid,context,provenance_state) VALUES('good:0','good','received','known'),('unused:0','unused','received','known')", []).unwrap();
+    db.execute(
+        "INSERT INTO groot_output_provenance VALUES('good:0','label-0')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO groot_output_clusters VALUES('good:0','cluster'),('orphan:0',x'80')",
+        [],
+    )
+    .unwrap();
+    let other = fixture_db();
+    {
+        let context = summary_context(&db).unwrap();
+        assert_eq!(
+            output_summary_with_context(&db, "good:0", &context).unwrap(),
+            legacy_output_summary(&db, "good:0").unwrap()
+        );
+        assert!(output_summary_with_context(&db, "unused:0", &context).is_err());
+        assert_eq!(
+            output_summary_with_context(&db, "orphan:0", &context).unwrap(),
+            ProvenanceSummaryDto::unknown("unknown")
+        );
+        assert_eq!(
+            funding_summary_with_context(&db, &["orphan:0".into()], &context)
+                .unwrap()
+                .state,
+            ProvenanceState::Unknown
+        );
+        assert!(output_summary_with_context(&other, "good:0", &context).is_err());
+        assert!(funding_summary_with_context(&other, &[], &context).is_err());
+        assert!(payment_label_for_txid_with_context(&other, "good", &context).is_err());
+        assert!(transaction_funding_summary_with_context(&other, "good", &context).is_err());
+    }
+    db.execute(
+        "DELETE FROM groot_output_provenance WHERE outpoint='good:0'",
+        [],
+    )
+    .unwrap();
+    let next = summary_context(&db).unwrap();
+    assert!(output_summary_with_context(&db, "good:0", &next).is_err());
+}
+
+#[test]
+fn bulk_summaries_preserve_permanent_extra_label_order_payment_precedence_and_components() {
+    let db = fixture_db();
+    for (outpoint, cluster) in [("one:0", "a"), ("two:0", "b")] {
+        materialize_output(
+            &db,
+            OutputMaterialization {
+                outpoint,
+                txid: "payment",
+                context: "received",
+                address_idx: Some(0),
+                provenance: &DerivedProvenance {
+                    labels: BTreeSet::from(["label-2".into(), "label-0".into()]),
+                    clusters: BTreeSet::new(),
+                    state: ProvenanceState::Known,
+                },
+                clusters: &BTreeSet::from([cluster.into()]),
+                created_at: 3,
+            },
+        )
+        .unwrap();
+    }
+    record_cluster_links(&db, &BTreeSet::from(["a".into(), "b".into()]), "payment", 4).unwrap();
+    let first = assign_new_label(
+        &db,
+        "First intent",
+        LabelOrigin::Payment,
+        "transaction_intent",
+        "p-one",
+        4,
+    )
+    .unwrap();
+    assign_labels(
+        &db,
+        &["Bound payment".into(), "Additional payment".into()],
+        LabelOrigin::Payment,
+        "transaction",
+        "payment",
+        5,
+    )
+    .unwrap();
+    db.execute("INSERT INTO groot_proposals(proposal_id,label,created_at,txid,status) VALUES('p-one','First intent',4,'payment','broadcast'),('p-two','Second intent',5,'ambiguous','broadcast'),('p-three','Third intent',6,'ambiguous','broadcast')", []).unwrap();
+    for id in ["p-two", "p-three"] {
+        db.execute("INSERT INTO groot_label_assignments(label_id,subject_kind,subject_id,assigned_at) VALUES(?1,'transaction_intent',?2,6)", params![first, id]).unwrap();
+    }
+    db.execute(
+        "INSERT INTO groot_transaction_inputs VALUES('payment','one:0'),('payment','two:0')",
+        [],
+    )
+    .unwrap();
+    let context = summary_context(&db).unwrap();
+    for txid in ["payment", "ambiguous", "absent"] {
+        assert_eq!(
+            payment_label_for_txid_with_context(&db, txid, &context).unwrap(),
+            payment_label_for_txid(&db, txid).unwrap()
+        );
+        assert_eq!(
+            transaction_funding_summary_with_context(&db, txid, &context).unwrap(),
+            legacy_transaction_funding_summary(&db, txid).unwrap()
+        );
+    }
+    assert_eq!(
+        output_summary_with_context(&db, "one:0", &context).unwrap(),
+        legacy_output_summary(&db, "one:0").unwrap()
+    );
+    assert_eq!(
+        funding_summary_with_context(&db, &["one:0".into(), "two:0".into()], &context)
+            .unwrap()
+            .cluster_count,
+        1
+    );
+}
+
+thread_local! {
+    static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "C" fn count_statement(
+    _kind: u32,
+    _context: *mut std::ffi::c_void,
+    _statement: *mut std::ffi::c_void,
+    _sql: *mut std::ffi::c_void,
+) -> std::ffi::c_int {
+    STATEMENTS.with(|count| count.set(count.get().saturating_add(1)));
+    0
+}
+
+fn statement_count(db: &Connection, action: impl FnOnce()) -> usize {
+    use bdk_wallet::rusqlite::ffi;
+    STATEMENTS.with(|count| count.set(0));
+    // SAFETY: this test owns the live connection; the callback records only a
+    // count on the same thread and never reads SQL, bound values or pointers.
+    unsafe {
+        ffi::sqlite3_trace_v2(
+            db.handle(),
+            ffi::SQLITE_TRACE_STMT,
+            Some(count_statement),
+            std::ptr::null_mut(),
+        );
+    }
+    action();
+    // SAFETY: the connection remains live and the callback is disabled before return.
+    unsafe {
+        ffi::sqlite3_trace_v2(db.handle(), 0, None, std::ptr::null_mut());
+    }
+    STATEMENTS.with(std::cell::Cell::get)
+}
+
+#[test]
+fn warm_reconcile_and_bulk_row_reads_have_constant_sql_and_do_not_rewrite_unchanged_evidence() {
+    let mut budgets = Vec::new();
+    for count in [8, 128] {
+        let master = Xpriv::new_master(Network::Regtest, &[28; 32]).unwrap();
+        let mut wallet =
+            Wallet::create(format!("wpkh({master}/0/*)"), format!("wpkh({master}/1/*)"))
+                .network(Network::Regtest)
+                .create_wallet_no_persist()
+                .unwrap();
+        wallet
+            .reveal_addresses_to(KeychainKind::External, 2)
+            .for_each(drop);
+        let db = fixture_db();
+        let mut outpoints = Vec::new();
+        for index in 0..count {
+            let tx = transaction(
+                vec![OutPoint::new(Txid::all_zeros(), index)],
+                wallet
+                    .peek_address(KeychainKind::External, index % 3)
+                    .address
+                    .script_pubkey(),
+                10_000 + u64::from(index),
+            );
+            outpoints.push(format!("{}:0", tx.compute_txid()));
+            wallet.apply_unconfirmed_txs([(tx, u64::from(index) + 1)]);
+        }
+        reconcile_wallet_outputs(&wallet, &db, 1).unwrap();
+        let before = persisted_rows(&db);
+        let changes = db.total_changes();
+        let reconcile = statement_count(&db, || reconcile_wallet_outputs(&wallet, &db, 2).unwrap());
+        assert_eq!(db.total_changes(), changes);
+        assert_eq!(persisted_rows(&db), before);
+        let summaries = statement_count(&db, || {
+            let context = summary_context(&db).unwrap();
+            for outpoint in &outpoints {
+                let expected = output_summary_with_context(&db, outpoint, &context).unwrap();
+                assert_eq!(expected.labels.len(), 1);
+                funding_summary_with_context(&db, std::slice::from_ref(outpoint), &context)
+                    .unwrap();
+                let txid = outpoint.split(':').next().unwrap();
+                transaction_funding_summary_with_context(&db, txid, &context).unwrap();
+                payment_label_for_txid_with_context(&db, txid, &context).unwrap();
+            }
+        });
+        assert!(
+            reconcile <= 12,
+            "unexpected warm reconciliation SQL budget: {reconcile}"
+        );
+        assert!(
+            summaries <= 12,
+            "unexpected bulk read SQL budget: {summaries}"
+        );
+        budgets.push((reconcile, summaries));
+    }
+    assert_eq!(budgets[0], budgets[1]);
 }

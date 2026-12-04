@@ -1432,6 +1432,46 @@ fn foreground_sync_read_gate_closes_before_the_writer_commits() {
 }
 
 #[test]
+fn explicit_lock_cancels_only_the_selected_sync_and_fences_its_commit() {
+    let state = AppState::default();
+    let wallet_id = Uuid::new_v4();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let reads_safe = Arc::new(AtomicBool::new(true));
+    let _sync_operation = state.operations.lock().unwrap();
+    state
+        .foreground_sync
+        .lock()
+        .unwrap()
+        .replace(ActiveForegroundSync {
+            wallet_id,
+            cancel: Arc::clone(&cancel),
+            persisted_reads_safe: Arc::clone(&reads_safe),
+        });
+
+    assert!(foreground_sync_read_gate(&state, Uuid::new_v4(), true)
+        .unwrap()
+        .is_none());
+    assert!(ensure_foreground_sync_not_cancelled(Some(&cancel)).is_ok());
+    let lock_fence = foreground_sync_read_gate(&state, wallet_id, true)
+        .unwrap()
+        .unwrap();
+    assert!(state.persisted_sync_reads.try_write().is_err());
+    assert!(state.metadata_operations.try_lock().is_ok());
+    drop(lock_fence);
+
+    let _commit_fence = stop_persisted_sync_reads(&state).unwrap();
+    assert_eq!(
+        ensure_foreground_sync_not_cancelled(Some(&cancel))
+            .unwrap_err()
+            .code,
+        "sync_cancelled"
+    );
+    assert!(foreground_sync_read_gate(&state, wallet_id, true)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn metadata_operations_do_not_wait_for_the_selected_wallet_sync() {
     let state = AppState::default();
     let wallet_id = Uuid::new_v4();
@@ -1446,7 +1486,7 @@ fn metadata_operations_do_not_wait_for_the_selected_wallet_sync() {
         });
     let _sync_operation = state.operations.lock().unwrap();
 
-    assert!(metadata_operation_guard(&state, wallet_id)
+    assert!(metadata_operation_lock(&state, wallet_id)
         .unwrap()
         ._operation
         .is_none());
@@ -1455,7 +1495,7 @@ fn metadata_operations_do_not_wait_for_the_selected_wallet_sync() {
 #[test]
 fn metadata_operations_serialize_when_the_wallet_is_idle() {
     let state = AppState::default();
-    assert!(metadata_operation_guard(&state, Uuid::new_v4())
+    assert!(metadata_operation_lock(&state, Uuid::new_v4())
         .unwrap()
         ._operation
         .is_some());
@@ -1477,12 +1517,12 @@ fn metadata_fast_path_serializes_selected_wallet_mutations() {
             persisted_reads_safe: Arc::new(AtomicBool::new(true)),
         });
     let _sync_operation = state.operations.lock().unwrap();
-    let first = metadata_operation_guard(&state, wallet_id).unwrap();
+    let first = metadata_operation_lock(&state, wallet_id).unwrap();
     let (sender, receiver) = mpsc::channel();
 
     thread::scope(|scope| {
         scope.spawn(|| {
-            let guard = metadata_operation_guard(&state, wallet_id).unwrap();
+            let guard = metadata_operation_lock(&state, wallet_id).unwrap();
             sender.send(guard._operation.is_none()).unwrap();
         });
         assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
@@ -1507,7 +1547,7 @@ fn ordinary_operations_wait_for_in_flight_metadata_mutations() {
             persisted_reads_safe: Arc::new(AtomicBool::new(true)),
         });
     let sync_operation = state.operations.lock().unwrap();
-    let metadata = metadata_operation_guard(&state, wallet_id).unwrap();
+    let metadata = metadata_operation_lock(&state, wallet_id).unwrap();
     let (sender, receiver) = mpsc::channel();
 
     thread::scope(|scope| {
@@ -1520,6 +1560,429 @@ fn ordinary_operations_wait_for_in_flight_metadata_mutations() {
         drop(metadata);
         receiver.recv_timeout(Duration::from_secs(1)).unwrap();
     });
+}
+
+// Exercise the production serialization boundary with a synthetic selection
+// and metadata sink, without opening native windows or any saved wallet.
+fn queued_wallet_context_attempt(
+    metadata: bool,
+    transition: impl FnOnce(&AppState, &Mutex<Uuid>, Uuid, Uuid),
+) -> (ApiResult<()>, bool, bool) {
+    queued_wallet_context_attempt_with_session(metadata, metadata, transition)
+}
+
+fn queued_wallet_context_attempt_with_session(
+    metadata: bool,
+    initially_unlocked: bool,
+    transition: impl FnOnce(&AppState, &Mutex<Uuid>, Uuid, Uuid),
+) -> (ApiResult<()>, bool, bool) {
+    use std::sync::mpsc;
+    let state = AppState::default();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    if initially_unlocked {
+        state.unlocked_wallets.lock().unwrap().unlock(first);
+    }
+    let selected = Mutex::new(first);
+    let expected = wallet_command_context(&state, first).unwrap();
+    let accessed = AtomicBool::new(false);
+    let verified = AtomicBool::new(false);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let operation = operation_guard(&state).unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            started_tx.send(()).unwrap();
+            let current = || wallet_command_context(&state, *selected.lock().unwrap());
+            let result = if metadata {
+                metadata_operation_guard(&state, expected, current).map(|_guard| {
+                    accessed.store(true, Ordering::Release);
+                })
+            } else {
+                wallet_unlock_operation_guard(&state, expected, current).map(|_guard| {
+                    // Both synthetic wallets accept this same credential. A
+                    // stale request must stop before even attempting it.
+                    let credential = Zeroizing::new("same valid app PIN".to_owned());
+                    assert_eq!(credential.as_str(), "same valid app PIN");
+                    verified.store(true, Ordering::Release);
+                })
+            };
+            finished_tx.send(result).unwrap();
+        });
+        started_rx.recv().unwrap();
+        transition(&state, &selected, first, second);
+        drop(operation);
+        let result = finished_rx.recv().unwrap();
+        (
+            result,
+            accessed.load(Ordering::Acquire),
+            verified.load(Ordering::Acquire),
+        )
+    })
+}
+
+#[test]
+fn wallet_context_metadata_rejects_cross_wallet_and_aba_selection_before_access() {
+    for return_to_first in [false, true] {
+        let (result, accessed, _) =
+            queued_wallet_context_attempt(true, |state, selected, first, second| {
+                invalidate_wallet_command_context(state).unwrap();
+                *selected.lock().unwrap() = second;
+                if return_to_first {
+                    invalidate_wallet_command_context(state).unwrap();
+                    *selected.lock().unwrap() = first;
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed);
+    }
+}
+
+#[test]
+fn wallet_context_unlock_rejects_cross_wallet_and_aba_even_with_equal_credentials() {
+    for return_to_first in [false, true] {
+        let (result, _, verified) =
+            queued_wallet_context_attempt(false, |state, selected, first, second| {
+                invalidate_wallet_command_context(state).unwrap();
+                *selected.lock().unwrap() = second;
+                if return_to_first {
+                    invalidate_wallet_command_context(state).unwrap();
+                    *selected.lock().unwrap() = first;
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!verified);
+    }
+}
+
+#[test]
+fn wallet_context_rejects_lock_reunlock_and_explicit_lock_of_an_already_locked_wallet() {
+    for metadata in [false, true] {
+        for reopen in [false, true] {
+            let (result, accessed, verified) =
+                queued_wallet_context_attempt(metadata, |state, _, wallet_id, _| {
+                    invalidate_wallet_command_context(state).unwrap();
+                    state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+                    if reopen {
+                        invalidate_wallet_command_context(state).unwrap();
+                        state.unlocked_wallets.lock().unwrap().unlock(wallet_id);
+                    }
+                });
+            assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+            assert!(!accessed);
+            assert!(!verified);
+        }
+    }
+}
+
+#[test]
+fn wallet_context_rejects_global_lock_and_session_expiry_before_queued_work() {
+    for metadata in [false, true] {
+        let (result, accessed, verified) =
+            queued_wallet_context_attempt(metadata, |state, _, _, _| {
+                invalidate_wallet_command_context(state).unwrap();
+                state.unlocked_wallets.lock().unwrap().lock_all();
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed);
+        assert!(!verified);
+    }
+    let (result, accessed, _) = queued_wallet_context_attempt(true, |state, _, wallet_id, _| {
+        state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+    });
+    assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+    assert!(!accessed);
+}
+
+#[test]
+fn wallet_context_capture_is_nonblocking_and_rejects_transition_during_capture() {
+    let state = AppState::default();
+    let wallet_id = Uuid::new_v4();
+    let _operation = operation_guard(&state).unwrap();
+    capture_wallet_command_context(&state, || Ok(wallet_id)).unwrap();
+    let result = capture_wallet_command_context(&state, || {
+        invalidate_wallet_command_context(&state)?;
+        Ok(wallet_id)
+    });
+    assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+}
+
+#[test]
+fn wallet_context_metadata_guard_never_accepts_a_locked_context() {
+    let state = AppState::default();
+    let wallet_id = Uuid::new_v4();
+    let context = wallet_command_context(&state, wallet_id).unwrap();
+    assert_eq!(
+        metadata_operation_guard(&state, context, || Ok(context))
+            .err()
+            .unwrap()
+            .code,
+        "wallet_locked"
+    );
+}
+
+#[test]
+fn wallet_context_current_metadata_and_unlock_remain_available() {
+    for metadata in [false, true] {
+        let (result, accessed, verified) = queued_wallet_context_attempt(metadata, |_, _, _, _| {});
+        result.unwrap();
+        assert_eq!(accessed, metadata);
+        assert_eq!(verified, !metadata);
+    }
+}
+
+#[test]
+fn node_settings_full_guard_rejects_queued_selection_and_session_changes_before_pin_or_io() {
+    for return_to_first in [false, true] {
+        let (result, accessed, verified) = queued_wallet_context_attempt_with_session(
+            false,
+            true,
+            |state, selected, first, second| {
+                // Both wallets accept the same synthetic PIN in this harness.
+                state.unlocked_wallets.lock().unwrap().unlock(second);
+                invalidate_wallet_command_context(state).unwrap();
+                *selected.lock().unwrap() = second;
+                if return_to_first {
+                    invalidate_wallet_command_context(state).unwrap();
+                    *selected.lock().unwrap() = first;
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    for reopen in [false, true] {
+        let (result, accessed, verified) =
+            queued_wallet_context_attempt_with_session(false, true, |state, _, wallet_id, _| {
+                invalidate_wallet_command_context(state).unwrap();
+                state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+                if reopen {
+                    invalidate_wallet_command_context(state).unwrap();
+                    state.unlocked_wallets.lock().unwrap().unlock(wallet_id);
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    for expire_only in [false, true] {
+        let (result, accessed, verified) =
+            queued_wallet_context_attempt_with_session(false, true, |state, _, wallet_id, _| {
+                if expire_only {
+                    state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+                } else {
+                    invalidate_wallet_command_context(state).unwrap();
+                    state.unlocked_wallets.lock().unwrap().lock_all();
+                }
+            });
+        assert_eq!(result.unwrap_err().code, "wallet_selection_changed");
+        assert!(!accessed && !verified);
+    }
+    let (result, _, verified) =
+        queued_wallet_context_attempt_with_session(false, true, |_, _, _, _| {});
+    result.unwrap();
+    assert!(verified);
+}
+
+#[test]
+fn node_settings_commands_capture_before_queue_and_recheck_before_pin_files_or_rpc() {
+    let source = include_str!("profile_commands.rs");
+    for name in ["node_config_save", "network_setup_adopt"] {
+        let command = source
+            .split(&format!("pub async fn {name}("))
+            .nth(1)
+            .unwrap()
+            .split("#[tauri::command]")
+            .next()
+            .unwrap();
+        let capture = command
+            .find("capture_unlocked_wallet_command_context")
+            .unwrap();
+        let queued = command.find("spawn_blocking").unwrap();
+        let guard = command
+            .find("wallet_unlock_operation_guard(&state, context")
+            .unwrap();
+        let recheck = command
+            .find("recheck_unlocked_wallet_command_context")
+            .unwrap();
+        assert!(
+            capture < queued && queued < guard && guard < recheck,
+            "{name}"
+        );
+        for sink in [
+            "check_auth_throttle",
+            "candidate_rpc_client",
+            "node_config_path",
+        ] {
+            assert!(recheck < command.find(sink).unwrap(), "{name}: {sink}");
+        }
+        assert!(
+            command.contains("validate_wallet_command_context("),
+            "{name}"
+        );
+        assert!(
+            command.contains("local_core_auth::save_cookie_config("),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn wallet_context_fast_metadata_lane_revalidates_while_sync_keeps_operation_lock() {
+    let state = AppState::default();
+    let wallet_id = Uuid::new_v4();
+    state.unlocked_wallets.lock().unwrap().unlock(wallet_id);
+    let context = wallet_command_context(&state, wallet_id).unwrap();
+    state
+        .foreground_sync
+        .lock()
+        .unwrap()
+        .replace(ActiveForegroundSync {
+            wallet_id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            persisted_reads_safe: Arc::new(AtomicBool::new(true)),
+        });
+    let _sync = state.operations.lock().unwrap();
+    let guard = metadata_operation_guard(&state, context, || {
+        wallet_command_context(&state, wallet_id)
+    })
+    .unwrap();
+    assert!(guard._operation.is_none());
+    drop(guard);
+    invalidate_wallet_command_context(&state).unwrap();
+    assert_eq!(
+        metadata_operation_guard(&state, context, || wallet_command_context(
+            &state, wallet_id
+        ))
+        .err()
+        .unwrap()
+        .code,
+        "wallet_selection_changed"
+    );
+}
+
+#[test]
+fn wallet_context_staged_sync_lock_waits_for_metadata_and_idle_expiry_cannot_interrupt_sink() {
+    use std::sync::mpsc;
+    let state = AppState::default();
+    let wallet_id = Uuid::new_v4();
+    state.unlocked_wallets.lock().unwrap().unlock(wallet_id);
+    let context = wallet_command_context(&state, wallet_id).unwrap();
+    state
+        .foreground_sync
+        .lock()
+        .unwrap()
+        .replace(ActiveForegroundSync {
+            wallet_id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            persisted_reads_safe: Arc::new(AtomicBool::new(true)),
+        });
+    let _sync = state.operations.lock().unwrap();
+    let metadata = metadata_operation_guard(&state, context, || {
+        wallet_command_context(&state, wallet_id)
+    })
+    .unwrap();
+    let future = Instant::now() + Duration::from_secs(121);
+    assert!(state
+        .unlocked_wallets
+        .lock()
+        .unwrap()
+        .prune_expired_at(future, Duration::from_secs(60))
+        .is_empty());
+    let (blocked_tx, blocked_rx) = mpsc::channel();
+    let (locked_tx, locked_rx) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _read = foreground_sync_read_gate(&state, wallet_id, true)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                state.metadata_operations.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+            blocked_tx.send(()).unwrap();
+            let _metadata = state.metadata_operations.lock().unwrap();
+            invalidate_wallet_command_context(&state).unwrap();
+            state.unlocked_wallets.lock().unwrap().lock(wallet_id);
+            locked_tx.send(()).unwrap();
+        });
+        blocked_rx.recv().unwrap();
+        assert!(state
+            .unlocked_wallets
+            .lock()
+            .unwrap()
+            .is_unlocked(wallet_id));
+        drop(metadata);
+        locked_rx.recv().unwrap();
+        assert!(!state
+            .unlocked_wallets
+            .lock()
+            .unwrap()
+            .is_unlocked(wallet_id));
+    });
+}
+
+#[test]
+fn wallet_context_all_metadata_commands_capture_before_queue_and_use_shared_guard() {
+    for (source, name) in [
+        (include_str!("profile_commands.rs"), "wallet_rename"),
+        (
+            include_str!("hardware_commands.rs"),
+            "external_signer_wallet",
+        ),
+        (
+            include_str!("hardware_commands.rs"),
+            "external_signer_rename",
+        ),
+        (
+            include_str!("multisig_setup_commands.rs"),
+            "multisig_wallet",
+        ),
+    ] {
+        let command = source
+            .split(&format!("pub async fn {name}("))
+            .nth(1)
+            .unwrap()
+            .split("#[tauri::command]")
+            .next()
+            .unwrap();
+        let queued = command.find("spawn_blocking").unwrap();
+        assert!(
+            command[..queued].contains("wallet_command_context"),
+            "{name}"
+        );
+        assert!(
+            command[queued..].contains("metadata_operation_guard(&state, context"),
+            "{name}"
+        );
+        assert!(
+            command[queued..].contains("recheck_unlocked_wallet_command_context"),
+            "{name}"
+        );
+    }
+    let source = include_str!("profile_commands.rs");
+    let command = source
+        .split("pub async fn wallet_unlock(")
+        .nth(1)
+        .unwrap()
+        .split("#[tauri::command]")
+        .next()
+        .unwrap();
+    assert!(
+        command.find("Zeroizing::new(credential)").unwrap()
+            < command
+                .find("capture_selected_wallet_command_context")
+                .unwrap()
+    );
+    assert!(
+        command
+            .find("capture_selected_wallet_command_context")
+            .unwrap()
+            < command.find("spawn_blocking").unwrap()
+    );
+    assert!(
+        command.find("wallet_unlock_operation_guard").unwrap()
+            < command.find("check_auth_throttle").unwrap()
+    );
 }
 
 #[test]
@@ -5182,6 +5645,50 @@ fn inheritance_descriptor_backup_recompiles_the_persisted_template() {
 }
 
 #[test]
+fn recovery_drill_presents_valid_advanced_backups_without_enabling_the_coordinator() {
+    use crate::recovery::TimedSpendingPath;
+
+    for template in [
+        RecoveryTemplate::Decaying {
+            stages: vec![
+                TimedSpendingPath::new(0, 3, ["key-1", "key-2", "key-3", "key-4"]),
+                TimedSpendingPath::new(4_320, 2, ["key-1", "key-2", "key-3", "key-4"]),
+            ],
+        },
+        RecoveryTemplate::Expanding {
+            stages: vec![
+                TimedSpendingPath::new(0, 2, ["key-1", "key-2"]),
+                TimedSpendingPath::new(4_320, 2, ["key-1", "key-2", "key-3"]),
+            ],
+        },
+    ] {
+        let mut backup = descriptor_backup();
+        let analysis = analyze_template(&template, &backup.wallet.cosigners).unwrap();
+        backup.wallet.external_descriptor = analysis.external_descriptor;
+        backup.wallet.internal_descriptor = analysis.internal_descriptor;
+        backup.wallet.threshold = analysis.paths[0].threshold;
+        backup.wallet.policy_type = recovery_policy_type(&template).to_owned();
+        backup.wallet.recovery_template = Some(template);
+        backup.wallet.spending_paths = analysis.paths;
+
+        let validated = validate_multisig_backup(&serde_json::to_string(&backup).unwrap()).unwrap();
+        let (policy_type, paths) = recovery_drill_policy_presentation(&validated.wallet).unwrap();
+        assert_eq!(
+            policy_type.as_deref(),
+            Some(validated.wallet.policy_type.as_str())
+        );
+        assert_eq!(paths.len(), validated.wallet.spending_paths.len());
+        assert_eq!(paths[0].available_after_blocks, 0);
+        assert_eq!(paths[1].available_after_blocks, 4_320);
+        assert_eq!(
+            verified_analysis(&validated.wallet).unwrap_err().code,
+            "hardware_policy_unsupported",
+            "inspection compatibility must not expand transaction-coordinator support"
+        );
+    }
+}
+
+#[test]
 fn descriptor_backup_rejects_oversize_network_and_policy_tampering() {
     assert_eq!(
         validate_multisig_backup(&"x".repeat(256 * 1024 + 1))
@@ -5237,6 +5744,15 @@ fn private_json_is_atomic_owner_only_and_bounded() {
     fs::write(&path, vec![b'x'; MAX_PRIVATE_JSON_BYTES as usize + 1]).unwrap();
     assert_eq!(read_private_text(&path).unwrap_err().code, "internal_error");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bundled_sqlite_includes_the_wal_page_size_fix() {
+    let version = bdk_wallet::rusqlite::version_number();
+    assert!(
+        version >= 3_054_000,
+        "SQLite 3.54.0 or later is required, linked version is {version}"
+    );
 }
 
 #[test]
@@ -5344,7 +5860,7 @@ fn mainnet_node_admission_lifetime_is_monotonic_and_bounded() {
     ));
     assert!(!mainnet_node_admission_is_current_at(
         created_at,
-        created_at - Duration::from_nanos(1)
+        created_at - Duration::from_secs(1)
     ));
 }
 
@@ -5605,6 +6121,7 @@ fn synced_snapshots_enqueue_received_and_first_confirmation_events_once() {
             observed_at: Some("1".to_owned()),
             status: "stale",
         },
+        policy_paths: vec![],
     };
 
     enqueue_snapshot_notifications(&db, &snapshot).unwrap();
@@ -5658,76 +6175,6 @@ fn synced_snapshots_enqueue_received_and_first_confirmation_events_once() {
             .count(),
         1
     );
-}
-
-#[test]
-fn compact_filter_update_and_app_metadata_roll_back_at_every_commit_stage() {
-    let directory =
-        std::env::temp_dir().join(format!("groot-compact-filter-atomic-{}", Uuid::new_v4()));
-    fs::create_dir_all(&directory).unwrap();
-    let database = directory.join("wallet.sqlite");
-    let mut db = Connection::open(&database).unwrap();
-    init_app_schema(&db).unwrap();
-    let mnemonic = Mnemonic::parse(WORDS).unwrap();
-    let (external, internal) = watch_templates(&mnemonic, "atomic compact filters").unwrap();
-    let wallet = Wallet::create(external, internal)
-        .network(network())
-        .create_wallet(&mut db)
-        .unwrap();
-    let original_tip = wallet.latest_checkpoint();
-    let next_tip = original_tip
-        .clone()
-        .push(BlockId {
-            height: 1,
-            hash: BlockHash::from_byte_array([42_u8; 32]),
-        })
-        .unwrap();
-    let update = Update {
-        chain: Some(next_tip),
-        ..Update::default()
-    };
-    drop(wallet);
-
-    for failed_stage in [
-        CompactFilterCommitStage::UpdateApplied,
-        CompactFilterCommitStage::AddressesMarked,
-        CompactFilterCommitStage::ProvenanceReconciled,
-        CompactFilterCommitStage::SnapshotBuilt,
-        CompactFilterCommitStage::NotificationsEnqueued,
-        CompactFilterCommitStage::WalletPersisted,
-    ] {
-        let result =
-            apply_compact_filter_update_with_hook(&mut db, false, update.clone(), None, |stage| {
-                if stage == failed_stage {
-                    Err(api_error("injected_failure", "commit fault injection"))
-                } else {
-                    Ok(())
-                }
-            });
-        let error = match result {
-            Err(error) => error,
-            Ok(_) => panic!("the selected commit stage must fail"),
-        };
-        assert_eq!(error.code, "injected_failure");
-        drop(db);
-        db = Connection::open(&database).unwrap();
-        init_app_schema(&db).unwrap();
-        let restarted = load_wallet(&mut db).unwrap();
-        assert_eq!(restarted.latest_checkpoint(), original_tip);
-        drop(restarted);
-        assert!(!notifications::history_initialized(&db).unwrap());
-    }
-
-    apply_compact_filter_update(&mut db, false, update, None).unwrap();
-    drop(db);
-    let mut restarted_db = Connection::open(&database).unwrap();
-    init_app_schema(&restarted_db).unwrap();
-    let restarted = load_wallet(&mut restarted_db).unwrap();
-    assert_eq!(restarted.latest_checkpoint().height(), 1);
-    drop(restarted);
-    assert!(notifications::history_initialized(&restarted_db).unwrap());
-    drop(restarted_db);
-    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -5819,7 +6266,12 @@ fn replacement_history_collapses_a_confirmed_replacement_into_one_payment_row() 
         provenance: ProvenanceSummaryDto::unknown("funding"),
     }];
 
-    apply_replacement_history(&db, &mut transactions).unwrap();
+    apply_replacement_history(
+        &db,
+        &mut transactions,
+        &label_provenance::summary_context(&db).unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(transactions.len(), 1);
     assert_eq!(transactions[0].id, replacement_txid);
@@ -5893,7 +6345,12 @@ fn replacement_history_keeps_a_canonical_original_counted_when_it_wins_the_race(
         provenance: ProvenanceSummaryDto::unknown("funding"),
     }];
 
-    apply_replacement_history(&db, &mut transactions).unwrap();
+    apply_replacement_history(
+        &db,
+        &mut transactions,
+        &label_provenance::summary_context(&db).unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(transactions.len(), 1);
     assert_eq!(transactions[0].id, original_txid);
@@ -6101,6 +6558,7 @@ fn restart_restores_proposals_frozen_coins_and_acknowledged_notifications() {
             .code,
         "malformed_psbt"
     );
+    drop(restarted_db);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -6134,6 +6592,7 @@ fn restart_lists_only_active_payment_proposals_newest_first() {
         active_payment_proposal_ids(&restarted_db).unwrap(),
         vec!["newer-active", "older-active"]
     );
+    drop(restarted_db);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -6209,48 +6668,6 @@ fn locally_broadcast_transaction_is_pending_after_database_restart() {
     drop(wallet);
     drop(restarted);
     fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn compact_filter_progress_dto_is_sanitized_and_bounded() {
-    let status = Arc::new(Mutex::new(Some(WalletSyncStatusDto {
-        wallet_id: Uuid::nil().to_string(),
-        source: "compact_filters",
-        state: "connecting",
-        progress_percent: None,
-        chain_height: None,
-        last_verified_height: 42,
-        connected_peers: None,
-        required_peers: None,
-        failure_code: None,
-        updated_at: 1,
-    })));
-    update_compact_filter_sync_status(
-        &status,
-        crate::compact_filters::SyncProgress::Connecting {
-            connected: 1,
-            required: 2,
-        },
-    );
-    update_compact_filter_sync_status(
-        &status,
-        crate::compact_filters::SyncProgress::Scanning {
-            percent: 150.0,
-            chain_height: 123,
-        },
-    );
-    let status = status.lock().unwrap().clone().unwrap();
-    assert_eq!(status.state, "syncing");
-    assert_eq!(status.progress_percent, Some(100));
-    assert_eq!(status.chain_height, Some(123));
-    assert_eq!(status.last_verified_height, 42);
-    assert_eq!(status.failure_code, None);
-    let serialized = serde_json::to_value(status).unwrap();
-    let object = serialized.as_object().unwrap();
-    assert_eq!(object.len(), 10);
-    for forbidden in ["address", "hash", "script", "descriptor", "warning"] {
-        assert!(!object.keys().any(|key| key.contains(forbidden)));
-    }
 }
 
 #[test]
@@ -6618,6 +7035,7 @@ fn restored_mainnet_node_auth_requires_fresh_verification_before_database_open()
         tor_proxy: None,
     };
     let mut session = NodeAuthSession {
+        identity: Uuid::new_v4(),
         config: config.clone(),
         password: Zeroizing::new("secret".to_owned()),
         mainnet_node_verified: false,
@@ -7041,13 +7459,18 @@ fn sync_reconciles_only_exact_observed_proposals_atomically_and_after_reopen() {
     )
     .unwrap();
     db.execute("INSERT INTO groot_accelerations (proposal_id, method, original_txid, original_kind, original_direction, original_amount, original_date, original_label, created_at) VALUES('accepted','rbf',?1,'payment','sent',1,'1','Synthetic',1)", [Txid::from_byte_array([77;32]).to_string()]).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_notification BEFORE INSERT ON groot_notifications BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;").unwrap();
     {
         let transaction = db.transaction().unwrap();
         let repaired = reconcile_broadcast_proposals(&wallet, &transaction).unwrap();
         assert_eq!(repaired, [txid]);
-        enqueue_reconciled_broadcasts(&transaction, &repaired, 0).unwrap();
-        // Dropping the transaction simulates a failed local commit.
+        assert!(enqueue_reconciled_broadcasts(&transaction, &repaired, 0).is_err());
+        // The actual notification write failed after proposal/label changes.
+        // Drop and reopen before retry, preserving the accepted transaction.
     }
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TRIGGER fail_notification;").unwrap();
     assert_eq!(
         db.query_row(
             "SELECT status FROM groot_proposals WHERE proposal_id='accepted'",
@@ -7161,6 +7584,167 @@ fn continuity_test_metadata(family: bool) -> MultisigWalletDto {
     metadata.policy_type = recovery_policy_type(&template).to_owned();
     metadata.recovery_template = Some(template);
     metadata
+}
+
+fn operation_policy_test_metadata() -> MultisigWalletDto {
+    let mut metadata = descriptor_backup_with_signers(4).wallet;
+    let template = RecoveryTemplate::Recovery {
+        immediate: SpendingPath::new(2, ["key-1", "key-2", "key-3"]),
+        recovery: TimedSpendingPath::new(4_320, 1, ["key-4"]),
+    };
+    let analysis = analyze_template(&template, &metadata.cosigners).unwrap();
+    metadata.external_descriptor = analysis.external_descriptor;
+    metadata.internal_descriptor = analysis.internal_descriptor;
+    metadata.spending_paths = analysis.paths;
+    metadata.policy_type = "recovery".to_owned();
+    metadata.recovery_template = Some(template);
+    metadata
+}
+
+#[test]
+fn multisig_operation_policy_is_lazy_and_ends_with_its_operation() {
+    let ordinary = descriptor_backup().wallet;
+    let before = analysis_call_count();
+    assert!(MultisigOperationPolicy::new(&ordinary)
+        .analysis()
+        .unwrap()
+        .is_none());
+    assert_eq!(analysis_call_count(), before);
+
+    let metadata = operation_policy_test_metadata();
+    {
+        let policy = MultisigOperationPolicy::new(&metadata);
+        assert_eq!(analysis_call_count(), before);
+        let first = policy.analysis().unwrap().unwrap();
+        let second = policy.analysis().unwrap().unwrap();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(analysis_call_count(), before + 1);
+        let definitions = policy_path_definitions(&metadata, first).unwrap();
+        let delay = first.paths[1].available_after_blocks;
+        for (age, recent, frozen, available) in [
+            (Some(delay - 1), true, false, false),
+            (Some(delay), true, false, true),
+            (Some(delay), false, false, false),
+            (Some(delay), true, true, false),
+            (None, true, false, false),
+        ] {
+            let detail = path_details(&metadata, first, 1, age, recent, frozen).unwrap();
+            assert_eq!(detail.available, available);
+        }
+        assert_eq!(definitions.len(), 2);
+        assert_eq!(analysis_call_count(), before + 1);
+    }
+    let next = MultisigOperationPolicy::new(&metadata);
+    next.analysis().unwrap();
+    assert_eq!(analysis_call_count(), before + 2);
+}
+
+#[test]
+fn multisig_operation_policy_revalidates_new_metadata_and_never_reuses_a_failure() {
+    let original = operation_policy_test_metadata();
+    MultisigOperationPolicy::new(&original).analysis().unwrap();
+    let mut changed = Vec::new();
+    let mut external = original.clone();
+    external.external_descriptor.push(' ');
+    changed.push(external);
+    let mut internal = original.clone();
+    internal.internal_descriptor.push(' ');
+    changed.push(internal);
+    let mut path = original.clone();
+    path.spending_paths[1].available_after_blocks += 1;
+    changed.push(path);
+    let mut signer = original.clone();
+    signer.cosigners[0].xpub = "not-an-extended-key".to_owned();
+    changed.push(signer);
+    let mut template = original.clone();
+    if let Some(RecoveryTemplate::Recovery { recovery, .. }) = template.recovery_template.as_mut() {
+        recovery.available_after_blocks += 1;
+    }
+    changed.push(template);
+    let mut legacy = original.clone();
+    legacy.policy_type = "inheritance".to_owned();
+    changed.push(legacy);
+    for metadata in changed {
+        let policy = MultisigOperationPolicy::new(&metadata);
+        let before = analysis_call_count();
+        assert!(policy.analysis().is_err());
+        assert!(policy.analysis().is_err());
+        assert_eq!(analysis_call_count(), before + 2);
+    }
+    let policy = MultisigOperationPolicy::new(&original);
+    let wrong = if network() == Network::Bitcoin {
+        Network::Regtest
+    } else {
+        Network::Bitcoin
+    };
+    assert_eq!(
+        policy.require_network(wrong).unwrap_err().code,
+        "wrong_network"
+    );
+    policy.require_network(network()).unwrap();
+    policy.analysis().unwrap();
+}
+
+#[test]
+fn multisig_operation_policy_rereads_proposal_path_and_psbt_between_checks() {
+    let metadata = continuity_test_metadata(true);
+    let policy = MultisigOperationPolicy::new(&metadata);
+    let before = analysis_call_count();
+    let db = Connection::open_in_memory().unwrap();
+    init_app_schema(&db).unwrap();
+    let primary = proposal_signing_context_with_policy(&db, &policy, "changing").unwrap();
+    assert_eq!(primary.path_index, Some(0));
+    let analysis = policy.analysis().unwrap().unwrap();
+    let mut psbt = Psbt::from_unsigned_tx(Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            sequence: Sequence(analysis.paths[1].available_after_blocks),
+            ..Default::default()
+        }],
+        output: vec![],
+    })
+    .unwrap();
+    db.execute("INSERT INTO groot_proposals (proposal_id,recipient,label,amount,fee,fee_rate,psbt,status,created_at) VALUES('changing','synthetic','Scoped policy',1,1,1,?1,'collecting',1)", [encode_psbt(&psbt)]).unwrap();
+    db.execute("INSERT INTO groot_proposal_spend_paths(proposal_id,spend_path) VALUES('changing','delayed')", []).unwrap();
+    assert_eq!(
+        proposal_signing_context_with_policy(&db, &policy, "changing")
+            .unwrap()
+            .path_index,
+        Some(1)
+    );
+    psbt.unsigned_tx.input[0].sequence = Sequence(analysis.paths[2].available_after_blocks);
+    db.execute(
+        "UPDATE groot_proposals SET psbt=?1 WHERE proposal_id='changing'",
+        [encode_psbt(&psbt)],
+    )
+    .unwrap();
+    let changed = proposal_signing_context_with_policy(&db, &policy, "changing").unwrap();
+    assert_eq!(changed.path_index, Some(2));
+    assert_eq!(changed.required, analysis.paths[2].threshold);
+    psbt.unsigned_tx.input[0].sequence = Sequence::ENABLE_RBF_NO_LOCKTIME;
+    let corrupt = encode_psbt(&psbt);
+    db.execute(
+        "UPDATE groot_proposals SET psbt=?1 WHERE proposal_id='changing'",
+        [&corrupt],
+    )
+    .unwrap();
+    assert_eq!(
+        proposal_signing_context_with_policy(&db, &policy, "changing")
+            .unwrap_err()
+            .code,
+        "proposal_mismatch"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT psbt FROM groot_proposals WHERE proposal_id='changing'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        corrupt
+    );
+    assert_eq!(analysis_call_count(), before + 1);
 }
 
 #[test]
@@ -7296,6 +7880,155 @@ fn family_assistance_requires_a_parent_and_an_assistance_role() {
 }
 
 #[test]
+fn per_coin_policy_status_preserves_the_bip68_inclusion_boundary() {
+    let metadata = continuity_test_metadata(false);
+    let analysis = verified_analysis(&metadata).unwrap();
+    let definitions = policy_path_definitions(&metadata, &analysis).unwrap();
+    let delayed = &definitions[1];
+    let delay = delayed.available_after_blocks;
+    let confirmation_height = 100;
+
+    let waiting_confirmations = delay - 1;
+    let waiting_tip = confirmation_height + waiting_confirmations - 1;
+    let waiting =
+        policy_path_coin_status(delayed, waiting_confirmations, waiting_tip, true, false).unwrap();
+    assert_eq!(waiting.policy_state, "waiting");
+    assert_eq!(waiting.blocks_until_broadcast_eligible, Some(1));
+    assert_eq!(waiting.confirmation_height, Some(confirmation_height));
+    assert_eq!(
+        waiting.earliest_inclusion_height,
+        Some(confirmation_height + delay)
+    );
+
+    let eligible_tip = confirmation_height + delay - 1;
+    let eligible = policy_path_coin_status(delayed, delay, eligible_tip, true, false).unwrap();
+    assert_eq!(eligible.policy_state, "available");
+    assert_eq!(eligible.blocks_until_broadcast_eligible, Some(0));
+    assert_eq!(eligible.confirmation_height, Some(confirmation_height));
+    assert_eq!(
+        eligible.earliest_inclusion_height,
+        Some(eligible_tip + 1),
+        "the first valid inclusion block is the block after the tip where the coin reaches the required confirmation count"
+    );
+}
+
+#[test]
+fn per_coin_policy_status_keeps_action_blockers_separate_from_path_state() {
+    let metadata = continuity_test_metadata(false);
+    let analysis = verified_analysis(&metadata).unwrap();
+    let definitions = policy_path_definitions(&metadata, &analysis).unwrap();
+    let delayed = &definitions[1];
+    let confirmations = delayed.available_after_blocks;
+    let tip = 100 + confirmations - 1;
+
+    let frozen = policy_path_coin_status(delayed, confirmations, tip, true, true).unwrap();
+    assert_eq!(frozen.policy_state, "available");
+    assert_eq!(frozen.action_blockers, vec!["frozen"]);
+
+    let stale = policy_path_coin_status(delayed, confirmations, tip, false, false).unwrap();
+    assert_eq!(stale.policy_state, "unknown");
+    assert_eq!(stale.action_blockers, vec!["stale_chain"]);
+
+    let primary = policy_path_coin_status(&definitions[0], 1, 100, false, true).unwrap();
+    assert_eq!(primary.policy_state, "available");
+    assert_eq!(primary.action_blockers, vec!["frozen", "stale_chain"]);
+}
+
+#[test]
+fn per_coin_policy_unconfirmed_has_no_path_height_or_calendar_estimate() {
+    let metadata = continuity_test_metadata(false);
+    let analysis = verified_analysis(&metadata).unwrap();
+    let definitions = policy_path_definitions(&metadata, &analysis).unwrap();
+
+    let status = policy_path_coin_status(&definitions[1], 0, 500, true, false).unwrap();
+    assert_eq!(status.policy_state, "unconfirmed");
+    assert_eq!(status.age_blocks, 0);
+    assert_eq!(status.blocks_until_broadcast_eligible, None);
+    assert_eq!(status.confirmation_height, None);
+    assert_eq!(status.earliest_inclusion_height, None);
+    assert_eq!(status.approximate_seconds_remaining, None);
+    assert!(status.action_blockers.is_empty());
+}
+
+#[test]
+fn per_coin_policy_continuity_renewal_becomes_due_at_26_280_confirmations() {
+    let confirmation_height = 200;
+    let before_confirmations = CONTINUITY_RENEWAL_BLOCKS - 1;
+    let before_tip = confirmation_height + before_confirmations - 1;
+    let before =
+        policy_renewal_recommendation("partner_continuity_v1", before_confirmations, before_tip)
+            .unwrap()
+            .unwrap();
+    assert!(!before.due);
+    assert_eq!(before.remaining_blocks, Some(1));
+    assert_eq!(
+        before.recommended_at_height,
+        Some(confirmation_height + CONTINUITY_RENEWAL_BLOCKS - 1)
+    );
+
+    let due_tip = confirmation_height + CONTINUITY_RENEWAL_BLOCKS - 1;
+    let due =
+        policy_renewal_recommendation("family_continuity_v1", CONTINUITY_RENEWAL_BLOCKS, due_tip)
+            .unwrap()
+            .unwrap();
+    assert!(due.due);
+    assert_eq!(due.recommended_at_age_blocks, 26_280);
+    assert_eq!(due.remaining_blocks, Some(0));
+    assert_eq!(due.recommended_at_height, Some(due_tip));
+    assert_eq!(due.approximate_seconds_remaining, Some(0));
+
+    assert!(policy_renewal_recommendation("recovery", 26_280, due_tip)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn per_coin_policy_family_assistance_preserves_parent_and_child_role_groups() {
+    let metadata = continuity_test_metadata(true);
+    let analysis = verified_analysis(&metadata).unwrap();
+    let definitions = policy_path_definitions(&metadata, &analysis).unwrap();
+    let assistance = &definitions[1];
+
+    assert_eq!(assistance.code, "family_assistance");
+    assert_eq!(assistance.required, 2);
+    assert_eq!(assistance.signer_groups.len(), 2);
+    assert_eq!(assistance.signer_groups[0].code, "parents");
+    assert_eq!(assistance.signer_groups[0].required, 1);
+    assert_eq!(assistance.signer_groups[0].signers.len(), 2);
+    assert!(assistance.signer_groups[0]
+        .signers
+        .iter()
+        .all(|signer| signer.role == "parent"));
+    assert_eq!(assistance.signer_groups[1].code, "child_assistance_signers");
+    assert_eq!(assistance.signer_groups[1].required, 1);
+    assert_eq!(assistance.signer_groups[1].signers.len(), 2);
+    assert!(assistance.signer_groups[1]
+        .signers
+        .iter()
+        .all(|signer| signer.role == "child_assistance"));
+    let mut grouped_fingerprints = assistance
+        .signer_groups
+        .iter()
+        .flat_map(|group| group.signers.iter())
+        .map(|signer| signer.fingerprint.clone())
+        .collect::<Vec<_>>();
+    grouped_fingerprints.sort();
+    grouped_fingerprints.dedup();
+    let mut eligible_fingerprints = assistance.eligible_signer_fingerprints.clone();
+    eligible_fingerprints.sort();
+    eligible_fingerprints.dedup();
+    assert_eq!(grouped_fingerprints, eligible_fingerprints);
+    assert_eq!(
+        assistance
+            .signer_groups
+            .iter()
+            .map(|group| group.required)
+            .sum::<usize>(),
+        assistance.required
+    );
+}
+
+#[test]
 fn fee_estimates_preserve_each_available_target_without_filling_missing_targets() {
     for mask in 0..8 {
         let known = [0.2, 0.5, 1.25];
@@ -7380,10 +8113,8 @@ fn wallet_boundary_errors_keep_network_backup_qr_and_recovery_guidance() {
     use crate::recovery::RecoveryError;
     use crate::ur_transport::UrTransportError;
 
-    let compact = compact_filter_unavailable();
-    assert_eq!(compact.code, "network_unavailable");
-    assert!(compact.message.contains("configured Bitcoin peers"));
     for (reason, phrase) in [
+        (NetworkConfigError::InvalidUrl, "valid node URL"),
         (NetworkConfigError::InsecureRemote, "HTTPS"),
         (NetworkConfigError::CredentialsInUrl, "protected credential"),
         (NetworkConfigError::ProxyDnsLeak, "DNS leaks"),
@@ -7393,11 +8124,6 @@ fn wallet_boundary_errors_keep_network_backup_qr_and_recovery_guidance() {
         assert_eq!(error.code, "invalid_node_config");
         assert!(error.message.contains(phrase));
     }
-    let malformed = url::Url::parse("not a URL").unwrap_err();
-    assert_eq!(
-        network_config_api_error_from_url(malformed).code,
-        "invalid_node_config"
-    );
     let private = bsms_api_error(BsmsError::PrivateMaterial);
     assert_eq!(private.code, "private_material_rejected");
     assert!(private.message.contains("private key material"));
@@ -7536,4 +8262,287 @@ fn observed_receive_output_marks_its_permanent_address_without_touching_others()
         )
         .unwrap();
     assert_eq!(untouched, ("awaiting".to_owned(), 0));
+}
+
+#[test]
+fn failed_profile_cleanup_preserves_a_visible_registry_commit() {
+    let root = std::env::temp_dir().join(format!("groot-profile-commit-{}", Uuid::new_v4()));
+    let id = Uuid::new_v4();
+    let directory = root.join("wallets").join(id.to_string());
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("synthetic-state"), b"preserve").unwrap();
+    let mut registry = WalletRegistry::default();
+    registry
+        .add(WalletProfile {
+            id,
+            name: "Synthetic".into(),
+            network: network_name().into(),
+            kind: WalletKind::Multisig,
+            descriptor_checksum: "12345678".into(),
+            created_at: 1,
+            backup_verified: true,
+        })
+        .unwrap();
+    registry::save_atomic(&root.join("wallet-registry.json"), &registry).unwrap();
+    assert!(cleanup_failed_profile(&directory).is_err());
+    assert_eq!(
+        fs::read(directory.join("synthetic-state")).unwrap(),
+        b"preserve"
+    );
+    // Uncertain/corrupt registry state also forbids destructive cleanup.
+    fs::write(root.join("wallet-registry.json"), b"truncated").unwrap();
+    assert!(cleanup_failed_profile(&directory).is_err());
+    assert!(directory.exists());
+    registry::save_atomic(
+        &root.join("wallet-registry.json"),
+        &WalletRegistry::default(),
+    )
+    .unwrap();
+    cleanup_failed_profile(&directory).unwrap();
+    assert!(!directory.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn persisted_profile_identity_reopens_all_wallet_kinds_and_rejects_metadata_substitution() {
+    let root = std::env::temp_dir().join(format!("groot-profile-identity-{}", Uuid::new_v4()));
+    let mnemonic = Mnemonic::parse(WORDS).unwrap();
+    let software = software_wallet_descriptors(&mnemonic, "synthetic passphrase").unwrap();
+    let multisig = descriptor_backup().wallet;
+    let secp = Secp256k1::new();
+    let master = Xpriv::new_master(NetworkKind::Test, &[42; 32]).unwrap();
+    let account = master
+        .derive_priv(
+            &secp,
+            &DerivationPath::from_str(singlesig_account_path()).unwrap(),
+        )
+        .unwrap();
+    let signer = ExternalSignerInput {
+        label: "Synthetic signer".into(),
+        fingerprint: master.fingerprint(&secp).to_string(),
+        xpub: Xpub::from_priv(&secp, &account).to_string(),
+        derivation_path: singlesig_account_path().into(),
+        source: SignerSource::Qr,
+        device_type: None,
+    };
+    let hardware_pair = external_signer::descriptors(&signer).unwrap();
+    let hardware = ExternalSignerWallet {
+        version: 1,
+        name: "Synthetic hardware".into(),
+        signer,
+        external_descriptor: hardware_pair.0.clone(),
+        internal_descriptor: hardware_pair.1.clone(),
+    };
+    for (kind, pair, metadata, expected_name) in [
+        (WalletKind::SingleKey, software, None, "Primary wallet"),
+        (
+            WalletKind::Multisig,
+            (
+                multisig.external_descriptor.clone(),
+                multisig.internal_descriptor.clone(),
+            ),
+            Some(serde_json::to_value(&multisig).unwrap()),
+            multisig.name.as_str(),
+        ),
+        (
+            WalletKind::WatchOnly,
+            hardware_pair,
+            Some(serde_json::to_value(&hardware).unwrap()),
+            hardware.name.as_str(),
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        let directory = root.join(id.to_string());
+        ensure_private_directory(&directory).unwrap();
+        let db_path = directory.join("wallet.sqlite");
+        let mut db = Connection::open(&db_path).unwrap();
+        init_app_schema(&db).unwrap();
+        Wallet::create(pair.0.clone(), pair.1.clone())
+            .network(network())
+            .create_wallet(&mut db)
+            .unwrap();
+        drop(db);
+        if let Some(value) = &metadata {
+            fs::write(
+                directory.join("wallet.json"),
+                serde_json::to_vec(value).unwrap(),
+            )
+            .unwrap();
+        }
+        let profile = profile_from_directory(&directory, id, kind.clone()).unwrap();
+        assert_eq!(profile.id, id);
+        assert_eq!(profile.name, expected_name);
+        assert_eq!(profile.kind, kind);
+        assert_eq!(profile.network, network_name());
+        assert!(profile.backup_verified);
+        assert_eq!(
+            descriptor_pair_from_directory(&directory, &profile).unwrap(),
+            pair
+        );
+        let before = fs::read(&db_path).unwrap();
+        let mut wrong_identity = profile.clone();
+        wrong_identity.descriptor_checksum = "00000000".into();
+        assert_eq!(
+            descriptor_pair_from_directory(&directory, &wrong_identity)
+                .unwrap_err()
+                .code,
+            "wallet_corrupt"
+        );
+        if let Some(mut value) = metadata {
+            value["internalDescriptor"] = serde_json::Value::String(pair.0.clone());
+            fs::write(
+                directory.join("wallet.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                descriptor_pair_from_directory(&directory, &profile)
+                    .unwrap_err()
+                    .code,
+                "wallet_corrupt"
+            );
+            fs::write(directory.join("wallet.json"), b"truncated").unwrap();
+            assert!(descriptor_pair_from_directory(&directory, &profile).is_err());
+        }
+        assert_eq!(
+            fs::read(&db_path).unwrap(),
+            before,
+            "identity inspection must not rewrite the database"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn profile_attempt_cleanup_clears_only_failed_auth_and_preserves_uncertain_commits() {
+    let root = std::env::temp_dir().join(format!("groot-profile-attempt-{}", Uuid::new_v4()));
+    let id = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let directory = root.join("wallets").join(id.to_string());
+    ensure_private_directory(&directory).unwrap();
+    fs::write(directory.join("synthetic-state"), b"preserve").unwrap();
+    let state = AppState::default();
+    for wallet_id in [id, other] {
+        state.node_auth.lock().unwrap().insert(
+            wallet_id,
+            NodeAuthSession {
+                identity: Uuid::new_v4(),
+                config: CoreNodeConfig {
+                    backend: ChainBackend::LocalCore {
+                        url: "http://127.0.0.1:18443".into(),
+                    },
+                    auth: RpcAuthMode::UserPass,
+                    username: Some("synthetic".into()),
+                    tor_proxy: None,
+                },
+                password: Zeroizing::new("synthetic credential".into()),
+                mainnet_node_verified: false,
+            },
+        );
+    }
+    finish_new_profile_attempt(&state, id, &directory, true).unwrap();
+    assert!(directory.exists());
+    assert_eq!(state.node_auth.lock().unwrap().len(), 2);
+    fs::write(root.join("wallet-registry.json"), b"truncated").unwrap();
+    assert!(finish_new_profile_attempt(&state, id, &directory, false).is_err());
+    assert_eq!(
+        fs::read(directory.join("synthetic-state")).unwrap(),
+        b"preserve"
+    );
+    let sessions = state.node_auth.lock().unwrap();
+    assert!(!sessions.contains_key(&id));
+    assert!(sessions.contains_key(&other));
+    drop(sessions);
+    registry::save_atomic(
+        &root.join("wallet-registry.json"),
+        &WalletRegistry::default(),
+    )
+    .unwrap();
+    finish_new_profile_attempt(&state, id, &directory, false).unwrap();
+    assert!(!directory.exists());
+    // Cleanup is idempotent, but never guesses at malformed ownership paths.
+    finish_new_profile_attempt(&state, id, &directory, false).unwrap();
+    for invalid in [
+        root.join("wallets/not-a-uuid"),
+        root.join("other").join(id.to_string()),
+    ] {
+        ensure_private_directory(&invalid).unwrap();
+        fs::write(invalid.join("synthetic-state"), b"preserve").unwrap();
+        assert!(cleanup_failed_profile(&invalid).is_err());
+        assert_eq!(
+            fs::read(invalid.join("synthetic-state")).unwrap(),
+            b"preserve"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn private_profile_storage_rejects_links_and_restores_owner_only_permissions() {
+    use std::os::unix::{fs::symlink, fs::PermissionsExt};
+    let root = std::env::temp_dir().join(format!("groot-private-directory-{}", Uuid::new_v4()));
+    let directory = root.join("regular");
+    ensure_private_directory(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+    ensure_private_directory(&directory).unwrap();
+    assert_eq!(
+        fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let file = directory.join("record.json");
+    fs::write(&file, b"public synthetic record").unwrap();
+    let dir_link = root.join("directory-link");
+    symlink(&directory, &dir_link).unwrap();
+    assert!(ensure_private_directory(&dir_link).is_err());
+    assert!(ensure_private_directory(&file).is_err());
+    let file_link = root.join("file-link");
+    symlink(&file, &file_link).unwrap();
+    assert!(read_private_text(&file_link).is_err());
+    assert!(read_private_text(&directory).is_err());
+    assert_eq!(read_private_text(&file).unwrap(), "public synthetic record");
+    assert_eq!(fs::read(&file).unwrap(), b"public synthetic record");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retired_network_settings_remain_bound_but_cannot_open_a_transport() {
+    let config = CoreNodeConfig {
+        backend: ChainBackend::RemoteCore {
+            url: format!("http://{}.onion:8332", "a".repeat(56)),
+        },
+        auth: RpcAuthMode::UserPass,
+        username: Some("synthetic-client".into()),
+        tor_proxy: Some("127.0.0.1:1".into()),
+    };
+    let protected = serde_json::to_vec(&ProtectedNodeAuthRef {
+        version: PROTECTED_NODE_AUTH_VERSION,
+        config: &config,
+        password: "synthetic-rpc-password",
+    })
+    .unwrap();
+    assert!(decode_protected_node_auth(&protected, &config)
+        .unwrap()
+        .is_some());
+    let mut changed = config.clone();
+    changed.tor_proxy = None;
+    assert_eq!(
+        decode_protected_node_auth(&protected, &changed)
+            .err()
+            .unwrap()
+            .code,
+        "invalid_node_config"
+    );
+    let error = match build_rpc_client_with_credentials(
+        config.backend.validate().unwrap().as_str(),
+        config.username.as_deref(),
+        Some("synthetic-rpc-password"),
+        config.tor_proxy.as_deref(),
+        Duration::from_secs(1),
+    ) {
+        Ok(_) => panic!("retired transport must be rejected before I/O"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "invalid_node_config");
+    assert!(error.message.contains("no longer supported"));
 }

@@ -99,13 +99,6 @@ pub(super) fn rpc_api_error(error: CoreRpcError) -> ApiError {
     }
 }
 
-pub(super) fn compact_filter_unavailable() -> ApiError {
-    api_error(
-        "network_unavailable",
-        "Could not sync from the configured Bitcoin peers. Check the peer and proxy settings, then try again.",
-    )
-}
-
 pub(super) fn registry_api_error(error: RegistryError) -> ApiError {
     match error {
         RegistryError::Missing => api_error("wallet_not_found", "No wallet exists on this device."),
@@ -155,14 +148,13 @@ pub(super) fn network_config_api_error(error: NetworkConfigError) -> ApiError {
             "Tor compact-filter sync requires manual numeric peers with public discovery disabled to prevent local DNS leaks."
         }
         NetworkConfigError::UnsupportedSyncSource => {
-            "Mainnet wallets require an explicitly admitted Bitcoin Core node for activity sync."
+            "P2P compact-filter sync is no longer supported. Your saved settings are unchanged. Choose Bitcoin Core activity sync in Settings."
+        }
+        NetworkConfigError::RetiredTransport => {
+            "Tor node connections are no longer supported. Your saved settings are unchanged. Reconnect to Bitcoin Core in Settings."
         }
     };
     api_error("invalid_node_config", message)
-}
-
-pub(super) fn network_config_api_error_from_url(_: url::ParseError) -> ApiError {
-    network_config_api_error(NetworkConfigError::InvalidUrl)
 }
 
 pub(super) fn policy_api_error(error: PolicyError) -> ApiError {

@@ -64,7 +64,8 @@ describe('wallet notification presentation', () => {
     ).toEqual({
       title: 'Transaction broadcast',
       description: 'Remaining wallet balance: 1.00000000 BTC',
-      tone: 'success'
+      tone: 'success',
+      group: 'transaction-broadcast'
     });
   });
 

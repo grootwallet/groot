@@ -159,6 +159,7 @@ mod tests {
                 observed_at: None,
                 status: "unknown",
             },
+            policy_paths: Vec::new(),
         };
         let overview = overview_from_snapshot(snapshot).unwrap();
         assert_eq!(overview.transactions.len(), 3);
@@ -177,6 +178,160 @@ mod tests {
                 std::cmp::Ordering::Greater
             );
         }
+    }
+
+    fn read_fixture() -> (Wallet, Connection, String) {
+        use bdk_wallet::bitcoin::{
+            absolute, transaction::Version, ScriptBuf, Sequence, TxOut, Witness,
+        };
+        let key = Xpriv::new_master(Network::Regtest, &[31; 32]).unwrap();
+        let mut wallet = Wallet::create(
+            Bip84(key, KeychainKind::External),
+            Bip84(key, KeychainKind::Internal),
+        )
+        .network(Network::Regtest)
+        .create_wallet_no_persist()
+        .unwrap();
+        let address = wallet.reveal_next_address(KeychainKind::External).address;
+        let transaction = Transaction {
+            version: Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([4; 32]), 0),
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::MAX,
+                witness: Witness::new(),
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: address.script_pubkey(),
+            }],
+        };
+        let txid = transaction.compute_txid().to_string();
+        wallet.apply_unconfirmed_txs([(transaction, 7)]);
+        let db = Connection::open_in_memory().unwrap();
+        init_app_schema(&db).unwrap();
+        db.execute("INSERT INTO groot_addresses(idx,address,label,created_at,state) VALUES(0,?1,'Legacy receive',1,'used')", params![address.to_string()]).unwrap();
+        notifications::enqueue(
+            &db,
+            &WalletNotification::PaymentReceived {
+                txid: txid.clone(),
+                amount: 1_000,
+                balance: 1_000,
+            },
+            42,
+        )
+        .unwrap();
+        notifications::enqueue(
+            &db,
+            &WalletNotification::FirstConfirmation {
+                txid: txid.clone(),
+                balance: 1_000,
+            },
+            5,
+        )
+        .unwrap();
+        notifications::enqueue(
+            &db,
+            &WalletNotification::TransactionBroadcast {
+                txid: txid.clone(),
+                balance: 1_000,
+            },
+            84,
+        )
+        .unwrap();
+        for (id, label) in [
+            ("legacy-first", "First legacy intent"),
+            ("legacy-second", "Second legacy intent"),
+        ] {
+            db.execute("INSERT INTO groot_proposals(proposal_id,recipient,label,amount,fee,fee_rate,psbt,status,created_at,txid) VALUES(?1,'synthetic',?2,1000,1,1.0,'','broadcast',1,?3)", params![id,label,txid]).unwrap();
+        }
+        (wallet, db, txid)
+    }
+
+    #[test]
+    fn bulk_read_context_preserves_observation_and_legacy_metadata_selection() {
+        let (wallet, db, txid) = read_fixture();
+        let context = ReadContext::load(&wallet, &db).unwrap();
+        assert_eq!(
+            context.observed_at(&txid),
+            transaction_observed_at(&db, &txid).unwrap()
+        );
+        assert_eq!(context.observed_at(&txid), Some(42));
+        assert_eq!(context.observed_at("not-in-wallet"), None);
+        assert_eq!(
+            context.address_metadata(0).cloned(),
+            address_metadata(&db, 0)
+        );
+        assert_eq!(context.address_metadata(1), None);
+        assert_eq!(context.broadcast_label(&txid), Some("First legacy intent"));
+        let transaction = wallet.transactions().next().unwrap().tx_node.tx;
+        let (address, label) = tx_counterparty(&wallet, &context, transaction.as_ref(), true);
+        assert_eq!(
+            address,
+            context.address_metadata(0).map(|value| value.0.clone())
+        );
+        assert_eq!(label, "Legacy receive");
+    }
+
+    #[test]
+    fn bulk_read_context_cannot_be_reused_for_another_wallet_or_connection() {
+        let (wallet, db, _) = read_fixture();
+        let (other_wallet, other_db, _) = read_fixture();
+        let context = ReadContext::load(&wallet, &db).unwrap();
+        assert!(context.validate(&wallet, &db).is_ok());
+        assert!(context.validate(&other_wallet, &db).is_err());
+        assert!(context.validate(&wallet, &other_db).is_err());
+    }
+
+    #[test]
+    fn bulk_optional_legacy_fields_keep_indexed_malformed_row_fallbacks() {
+        let (wallet, db, txid) = read_fixture();
+        db.execute("INSERT INTO groot_addresses(idx,address,label,created_at,state) VALUES(99,'unused',x'ff',1,'used')", []).unwrap();
+        db.execute(
+            "UPDATE groot_proposals SET label=x'ff' WHERE proposal_id='legacy-second'",
+            [],
+        )
+        .unwrap();
+        let context = ReadContext::load(&wallet, &db).unwrap();
+        assert_eq!(
+            context.address_metadata(0).cloned(),
+            address_metadata(&db, 0)
+        );
+        assert_eq!(
+            context.address_metadata(99).cloned(),
+            address_metadata(&db, 99)
+        );
+        assert_eq!(context.broadcast_label(&txid), Some("First legacy intent"));
+
+        db.execute("UPDATE groot_addresses SET label=x'ff' WHERE idx=0", [])
+            .unwrap();
+        db.execute(
+            "UPDATE groot_proposals SET label=x'ff' WHERE proposal_id='legacy-first'",
+            [],
+        )
+        .unwrap();
+        db.execute("UPDATE groot_proposals SET label='Later valid label' WHERE proposal_id='legacy-second'", []).unwrap();
+        let context = ReadContext::load(&wallet, &db).unwrap();
+        assert_eq!(
+            context.address_metadata(0).cloned(),
+            address_metadata(&db, 0)
+        );
+        assert!(context.address_metadata(0).is_none());
+        let indexed_label: Option<String> = db
+            .query_row(
+                "SELECT label FROM groot_proposals WHERE txid=?1 AND status='broadcast'",
+                params![txid],
+                |row| row.get(0),
+            )
+            .ok();
+        assert_eq!(context.broadcast_label(&txid), indexed_label.as_deref());
+        assert!(context.broadcast_label(&txid).is_none());
+        let transaction = wallet.transactions().next().unwrap().tx_node.tx;
+        assert_eq!(
+            tx_counterparty(&wallet, &context, transaction.as_ref(), true),
+            (None, "Received".to_owned())
+        );
     }
 }
 
@@ -502,11 +657,122 @@ pub(super) fn overview_from_snapshot(
     })
 }
 
+pub(super) struct ReadContext<'a> {
+    wallet: &'a Wallet,
+    db: &'a Connection,
+    observed_at: HashMap<String, u64>,
+    addresses: HashMap<u32, (String, String)>,
+    broadcast_labels: HashMap<String, Option<String>>,
+}
+
+impl<'a> ReadContext<'a> {
+    pub(super) fn load(wallet: &'a Wallet, db: &'a Connection) -> ApiResult<Self> {
+        let txids = wallet
+            .transactions()
+            .map(|tx| tx.tx_node.txid.to_string())
+            .collect::<Vec<_>>();
+        let txids = serde_json::to_string(&txids).map_err(internal)?;
+        let observed_at = {
+            let mut statement = db
+                .prepare(
+                    "SELECT txid, MIN(created_at) FROM groot_notifications
+                     WHERE kind IN ('payment_received','transaction_broadcast')
+                       AND txid IN (SELECT value FROM json_each(?1))
+                     GROUP BY txid",
+                )
+                .map_err(internal)?;
+            let values = statement
+                .query_map(params![txids], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(internal)?
+                .collect::<Result<HashMap<String, u64>, _>>()
+                .map_err(internal)?;
+            values
+        };
+        let addresses = {
+            // These optional legacy display fields previously used an indexed
+            // `.ok()` lookup. An unrelated malformed row must not hide history.
+            let mut values = HashMap::new();
+            if let Ok(mut statement) = db.prepare("SELECT idx, address, label FROM groot_addresses")
+            {
+                if let Ok(rows) = statement.query_map([], |row| {
+                    Ok((row.get::<_, u32>(0)?, (row.get(1)?, row.get(2)?)))
+                }) {
+                    values.extend(rows.filter_map(Result::ok));
+                }
+            }
+            values
+        };
+        let broadcast_labels = {
+            let mut labels = HashMap::new();
+            if let Ok(mut statement) = db.prepare(
+                "SELECT txid, label FROM groot_proposals
+                     WHERE status = 'broadcast'
+                       AND txid IN (SELECT value FROM json_each(?1))
+                     ORDER BY rowid",
+            ) {
+                if let Ok(rows) = statement.query_map(params![txids], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1).ok()))
+                }) {
+                    for (txid, label) in rows.filter_map(Result::ok) {
+                        // Preserve the first row even when its optional label
+                        // is malformed; a later duplicate cannot replace it.
+                        labels.entry(txid).or_insert(label);
+                    }
+                }
+            }
+            labels
+        };
+        Ok(Self {
+            wallet,
+            db,
+            observed_at,
+            addresses,
+            broadcast_labels,
+        })
+    }
+
+    fn validate(&self, wallet: &Wallet, db: &Connection) -> ApiResult<()> {
+        if !std::ptr::eq(self.wallet, wallet) || !std::ptr::eq(self.db, db) {
+            return Err(internal(
+                "Transaction view context belongs to another wallet read.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn observed_at(&self, txid: &str) -> Option<u64> {
+        self.observed_at.get(txid).copied()
+    }
+
+    pub(super) fn address_metadata(&self, index: u32) -> Option<&(String, String)> {
+        self.addresses.get(&index)
+    }
+
+    pub(super) fn broadcast_label(&self, txid: &str) -> Option<&str> {
+        self.broadcast_labels.get(txid).and_then(Option::as_deref)
+    }
+}
+
 pub(super) fn transactions_from(
     wallet: &Wallet,
     db: &Connection,
     provenance_context: &label_provenance::SummaryContext,
 ) -> ApiResult<Vec<TransactionDto>> {
+    transactions_with_context(
+        wallet,
+        db,
+        provenance_context,
+        &ReadContext::load(wallet, db)?,
+    )
+}
+
+pub(super) fn transactions_with_context(
+    wallet: &Wallet,
+    db: &Connection,
+    provenance_context: &label_provenance::SummaryContext,
+    read_context: &ReadContext<'_>,
+) -> ApiResult<Vec<TransactionDto>> {
+    read_context.validate(wallet, db)?;
     let tip = wallet.latest_checkpoint().height();
     let mut transactions = Vec::new();
     for tx in wallet.transactions_sort_by(|a, b| b.chain_position.cmp(&a.chain_position)) {
@@ -537,7 +803,7 @@ pub(super) fn transactions_from(
                 .unwrap_or(Amount::ZERO)
         };
         let txid = tx.tx_node.txid.to_string();
-        let observed_at = transaction_observed_at(db, &txid)?;
+        let observed_at = read_context.observed_at(&txid);
         let (confirmations, block, date) = confirmations(&tx.chain_position, tip, observed_at);
         // Missing observations stay unknown, rather than changing order and
         // invalidating a cursor just because the wall clock advanced.
@@ -554,7 +820,10 @@ pub(super) fn transactions_from(
             date
         };
         let intent_label = (!is_received)
-            .then(|| label_provenance::payment_label_for_txid(db, &txid).map_err(internal))
+            .then(|| {
+                label_provenance::payment_label_for_txid_with_context(db, &txid, provenance_context)
+                    .map_err(internal)
+            })
             .transpose()?
             .flatten();
         let provenance_outpoints = if is_received {
@@ -583,7 +852,8 @@ pub(super) fn transactions_from(
         )
         .map_err(internal)?;
         provenance.context = if is_received { "received" } else { "funding" }.to_owned();
-        let (address, fallback_label) = tx_counterparty(wallet, db, transaction, is_received);
+        let (address, fallback_label) =
+            tx_counterparty(wallet, read_context, transaction, is_received);
         let label = if let Some(intent) = &intent_label {
             intent.text.clone()
         } else if is_received && provenance.labels.len() == 1 {
@@ -641,6 +911,6 @@ pub(super) fn transactions_from(
             rbf_history: None,
         });
     }
-    apply_replacement_history(db, &mut transactions)?;
+    apply_replacement_history(db, &mut transactions, provenance_context)?;
     Ok(transactions)
 }

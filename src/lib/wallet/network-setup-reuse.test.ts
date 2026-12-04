@@ -2,14 +2,25 @@ import { readUiStyles } from '../testing/ui-styles';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const nativeCommands = readFileSync(
-  new URL('../../../src-tauri/src/wallet/profile_commands.rs', import.meta.url),
-  'utf8'
-);
-const walletCore = readFileSync(
-  new URL('../../../src-tauri/src/wallet.rs', import.meta.url),
-  'utf8'
-);
+const nativeCommands =
+  readFileSync(
+    new URL('../../../src-tauri/src/wallet/profile_commands.rs', import.meta.url),
+    'utf8'
+  ) +
+  '\n' +
+  readFileSync(
+    new URL('../../../src-tauri/src/wallet/recovery_commands.rs', import.meta.url),
+    'utf8'
+  );
+const walletCore =
+  readFileSync(new URL('../../../src-tauri/src/wallet.rs', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(new URL('../../../src-tauri/src/wallet/profiles.rs', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(
+    new URL('../../../src-tauri/src/wallet/notification_delivery.rs', import.meta.url),
+    'utf8'
+  );
 const recoveryScan = readFileSync(
   new URL('../../../src-tauri/src/wallet/recovery_scan.rs', import.meta.url),
   'utf8'
@@ -189,21 +200,18 @@ describe('protected network setup reuse', () => {
     expect(settings).toContain('Custom remote');
     expect(settings).toContain('Check managed status');
     expect(settings).toContain('managedRenewalAvailable');
-    expect(settings).toContain('{:else}<label class="field"');
     expect(settings).toContain('walletService.configureManagedNode(walletCredential)');
   });
 
-  it('presents Core consistently and separates activity only when compact filters are active', () => {
-    expect(settings).toContain("syncSource.type === 'compact_filters'");
+  it('presents Core and an explicit reconnect state for retired saved selections', () => {
     expect(settings).toContain('Bitcoin Core connection');
     expect(settings).toContain('Groot managed · activity, fees, and broadcast');
     expect(settings).toContain('This Mac · activity, fees, and broadcast');
     expect(settings).toContain('Custom remote · activity, fees, and broadcast');
-    expect(settings).toContain('Groot managed · fees and broadcast');
-    expect(settings).toContain('This Mac · fees and broadcast');
-    expect(settings).toContain('Custom remote · fees and broadcast');
-    expect(settings).toContain('Use compact filters for wallet activity');
-    expect(settings).not.toContain("translate($locale, 'Fee and broadcast node')");
+    expect(settings).toContain('Saved sync source is no longer supported');
+    expect(settings).toContain('Saved Tor connection is no longer supported');
+    expect(settings).not.toContain('Use compact filters for wallet activity');
+    expect(settings).not.toContain("setNodeLocation('tor')");
     expect(settings).toContain('class="managed-privacy-warning"');
     expect(settings).toContain('Privacy tradeoff');
     expect(settings).toContain('Recovery words, private keys, and labels stay on this device.');

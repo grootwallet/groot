@@ -1,17 +1,24 @@
 use bdk_wallet::bitcoin::{Network, NetworkKind};
+#[cfg(any(feature = "app-runtime", test))]
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU8, Ordering};
+#[cfg(any(feature = "app-runtime", test))]
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU8, Ordering},
 };
+#[cfg(any(feature = "app-runtime", test))]
 use uuid::Uuid;
 
+#[cfg(any(feature = "app-runtime", test))]
 const NETWORK_SELECTION_VERSION: u8 = 1;
+#[cfg(any(feature = "app-runtime", test))]
 const NETWORK_SELECTION_FILE: &str = "network-selection.json";
+#[cfg(any(feature = "app-runtime", test))]
 const MAX_NETWORK_SELECTION_BYTES: u64 = 256;
+#[cfg(any(feature = "app-runtime", test))]
 const MULTI_NETWORK_APP_DATA_OVERRIDE: &str = "GROOT_MULTI_NETWORK_APP_DATA_DIR";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +31,13 @@ pub struct NetworkParameters {
     pub address_hrp: &'static str,
 }
 
+#[cfg_attr(
+    not(any(feature = "app-runtime", test)),
+    expect(
+        dead_code,
+        reason = "Parser-only builds retain the app's pure selection policy without selecting profiles"
+    )
+)]
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NetworkSelectionError {
     #[error("network switching is unavailable in this build")]
@@ -38,6 +52,7 @@ pub enum NetworkSelectionError {
     UnsafeTestRoot,
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 impl NetworkSelectionError {
     pub fn code(&self) -> &'static str {
         match self {
@@ -50,6 +65,7 @@ impl NetworkSelectionError {
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NetworkSelection {
@@ -139,10 +155,12 @@ pub const fn name_for(network: Network) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn default_rpc_url() -> &'static str {
     default_rpc_url_for(network())
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 const fn default_rpc_url_for(network: Network) -> &'static str {
     match network {
         Network::Bitcoin => "http://127.0.0.1:8332",
@@ -153,6 +171,7 @@ const fn default_rpc_url_for(network: Network) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn is_regtest() -> bool {
     network() == Network::Regtest
 }
@@ -161,6 +180,7 @@ pub fn parameters() -> NetworkParameters {
     parameters_for(network())
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn singlesig_account_path() -> &'static str {
     parameters().singlesig_account_path
 }
@@ -169,10 +189,19 @@ pub fn multisig_account_path() -> &'static str {
     parameters().multisig_account_path
 }
 
+#[cfg_attr(
+    not(any(feature = "app-runtime", test)),
+    expect(
+        dead_code,
+        reason = "Parser-only builds do not switch persisted profiles"
+    )
+)]
+#[inline]
 pub const fn switching_enabled() -> bool {
     cfg!(groot_network = "multi")
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn validate_multi_network_app_data_override(
     path: PathBuf,
     switching: bool,
@@ -208,6 +237,7 @@ fn validate_multi_network_app_data_override(
     Ok(path)
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn multi_network_app_data_override() -> Result<Option<PathBuf>, NetworkSelectionError> {
     resolve_multi_network_app_data_override(
         std::env::var_os(MULTI_NETWORK_APP_DATA_OVERRIDE),
@@ -215,6 +245,7 @@ pub fn multi_network_app_data_override() -> Result<Option<PathBuf>, NetworkSelec
     )
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn resolve_multi_network_app_data_override(
     configured: Option<OsString>,
     switching: bool,
@@ -227,12 +258,14 @@ fn resolve_multi_network_app_data_override(
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn activate_selection(root: &Path) -> Result<(), NetworkSelectionError> {
     let selected = load_selection(root)?.unwrap_or(COMPILED_NETWORK);
     ACTIVE_NETWORK.store(network_code(selected), Ordering::Release);
     Ok(())
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn save_selection_at(root: &Path, selected: Network) -> Result<(), NetworkSelectionError> {
     if !is_selectable(selected) {
         return Err(NetworkSelectionError::Unsupported);
@@ -240,6 +273,14 @@ pub fn save_selection_at(root: &Path, selected: Network) -> Result<(), NetworkSe
     save_selection_file(root, selected)
 }
 
+#[cfg_attr(
+    not(any(feature = "app-runtime", test)),
+    expect(
+        dead_code,
+        reason = "Parser-only builds retain the exact app network allowlist without loading profiles"
+    )
+)]
+#[inline]
 pub fn parse_selectable(value: &str) -> Result<Network, NetworkSelectionError> {
     match value {
         "regtest" => Ok(Network::Regtest),
@@ -249,6 +290,7 @@ pub fn parse_selectable(value: &str) -> Result<Network, NetworkSelectionError> {
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 const fn is_selectable(network: Network) -> bool {
     matches!(
         network,
@@ -256,10 +298,12 @@ const fn is_selectable(network: Network) -> bool {
     )
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 pub fn data_directory(root: PathBuf) -> PathBuf {
     data_directory_for(root, network(), switching_enabled())
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn data_directory_for(root: PathBuf, selected: Network, switching: bool) -> PathBuf {
     if switching && selected != Network::Regtest {
         root.join("networks").join(name_for(selected))
@@ -268,10 +312,12 @@ fn data_directory_for(root: PathBuf, selected: Network, switching: bool) -> Path
     }
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn selection_path(root: &Path) -> PathBuf {
     root.join(NETWORK_SELECTION_FILE)
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn load_selection(root: &Path) -> Result<Option<Network>, NetworkSelectionError> {
     let path = selection_path(root);
     let metadata = match fs::symlink_metadata(&path) {
@@ -302,6 +348,7 @@ fn load_selection(root: &Path) -> Result<Option<Network>, NetworkSelectionError>
         .map_err(|_| NetworkSelectionError::UnsafeSelection)
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn save_selection_file(root: &Path, selected: Network) -> Result<(), NetworkSelectionError> {
     ensure_private_directory(root)?;
     let path = selection_path(root);
@@ -330,9 +377,8 @@ fn save_selection_file(root: &Path, selected: Network) -> Result<(), NetworkSele
         file.write_all(&encoded)
             .and_then(|_| file.sync_all())
             .map_err(|_| NetworkSelectionError::Io)?;
-        fs::rename(&temporary, &path).map_err(|_| NetworkSelectionError::Io)?;
-        File::open(root)
-            .and_then(|directory| directory.sync_all())
+        crate::durable_file::replace(&temporary, &path)
+            .and_then(|()| crate::durable_file::sync_parent(root))
             .map_err(|_| NetworkSelectionError::Io)
     })();
     if result.is_err() {
@@ -341,6 +387,7 @@ fn save_selection_file(root: &Path, selected: Network) -> Result<(), NetworkSele
     result
 }
 
+#[cfg(any(feature = "app-runtime", test))]
 fn ensure_private_directory(path: &Path) -> Result<(), NetworkSelectionError> {
     fs::create_dir_all(path).map_err(|_| NetworkSelectionError::Io)?;
     let metadata = fs::symlink_metadata(path).map_err(|_| NetworkSelectionError::Io)?;
@@ -373,6 +420,11 @@ mod tests {
         assert_eq!(name(), name_for(COMPILED_NETWORK));
         assert_eq!(is_regtest(), network() == Network::Regtest);
         assert_eq!(parameters().network, network());
+        assert_eq!(default_rpc_url(), default_rpc_url_for(network()));
+        assert_eq!(
+            singlesig_account_path(),
+            parameters().singlesig_account_path
+        );
         assert_eq!(
             data_directory(PathBuf::from("/application-data")),
             PathBuf::from("/application-data")

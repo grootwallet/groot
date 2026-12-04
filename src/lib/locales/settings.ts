@@ -1,6 +1,61 @@
 import type { CatalogSection } from './types';
 
+export const localCoreErrorCopy = {
+  'Groot cannot read the local Testnet4 authentication cookie. Start Bitcoin Core with its standard Testnet4 data directory, or choose username and password for a custom node.':
+    {
+      fr: 'Groot ne peut pas lire le cookie d’authentification Testnet4 local. Démarrez Bitcoin Core avec son dossier Testnet4 standard, ou choisissez un nom d’utilisateur et un mot de passe pour un nœud personnalisé.',
+      es: 'Groot no puede leer la cookie de autenticación Testnet4 local. Inicia Bitcoin Core con su carpeta Testnet4 estándar o elige nombre de usuario y contraseña para un nodo personalizado.'
+    },
+  'The local Testnet4 authentication cookie is not a valid private cookie file. Check Bitcoin Core or choose username and password.':
+    {
+      fr: 'Le cookie d’authentification Testnet4 local n’est pas un fichier privé valide. Vérifiez Bitcoin Core ou choisissez un nom d’utilisateur et un mot de passe.',
+      es: 'La cookie de autenticación Testnet4 local no es un archivo privado válido. Comprueba Bitcoin Core o elige nombre de usuario y contraseña.'
+    },
+  'Automatic Testnet4 authentication uses http://127.0.0.1:48332. Choose username and password for a custom local node.':
+    {
+      fr: 'L’authentification automatique Testnet4 utilise http://127.0.0.1:48332. Choisissez un nom d’utilisateur et un mot de passe pour un nœud local personnalisé.',
+      es: 'La autenticación automática de Testnet4 usa http://127.0.0.1:48332. Elige nombre de usuario y contraseña para un nodo local personalizado.'
+    }
+} satisfies CatalogSection;
+
 export const settingsCopy = {
+  ...localCoreErrorCopy,
+  'Uses Bitcoin Core’s local login. No RPC username or password is needed. For a custom port or data folder, choose Username and password.':
+    {
+      fr: 'Utilise la connexion locale de Bitcoin Core. Aucun nom d’utilisateur ni mot de passe RPC n’est nécessaire. Pour un port ou dossier de données personnalisé, choisissez Nom d’utilisateur et mot de passe.',
+      es: 'Usa el acceso local de Bitcoin Core. No se necesita usuario ni contraseña RPC. Para un puerto o una carpeta de datos personalizados, elige Usuario y contraseña.'
+    },
+  'Automatic (this Mac)': {
+    fr: 'Automatique (ce Mac)',
+    es: 'Automático (este Mac)'
+  },
+  'Required to authorize this wallet’s node connection.': {
+    fr: 'Requis pour autoriser la connexion au nœud de ce portefeuille.',
+    es: 'Necesario para autorizar la conexión al nodo de esta cartera.'
+  },
+  'Saved sync source is no longer supported': {
+    fr: 'La source de synchronisation enregistrée n’est plus prise en charge',
+    es: 'La fuente de sincronización guardada ya no es compatible'
+  },
+  'Saved Tor connection is no longer supported': {
+    fr: 'La connexion Tor enregistrée n’est plus prise en charge',
+    es: 'La conexión Tor guardada ya no es compatible'
+  },
+  'P2P compact-filter sync has been removed. Your saved settings are unchanged. Choose Bitcoin Core to change this wallet’s activity sync.':
+    {
+      fr: 'La synchronisation P2P par filtres compacts a été supprimée. Vos réglages enregistrés sont conservés. Choisissez Bitcoin Core pour modifier la synchronisation de ce portefeuille.',
+      es: 'Se ha eliminado la sincronización P2P por filtros compactos. Tus ajustes guardados se conservan. Elige Bitcoin Core para cambiar la sincronización de esta cartera.'
+    },
+  'Your saved connection is unchanged. Choose a Bitcoin Core connection above to reconnect.': {
+    fr: 'Votre connexion enregistrée est conservée. Choisissez une connexion Bitcoin Core ci-dessus pour vous reconnecter.',
+    es: 'Tu conexión guardada se conserva. Elige una conexión Bitcoin Core arriba para volver a conectarte.'
+  },
+  'Credentials in URLs are rejected. Remote Bitcoin Core requires HTTPS.': {
+    fr: 'Les identifiants dans les URL sont refusés. Bitcoin Core distant nécessite HTTPS.',
+    es: 'Se rechazan las credenciales en las URL. Bitcoin Core remoto requiere HTTPS.'
+  },
+  'Saved SOCKS5 proxy': { fr: 'Proxy SOCKS5 enregistré', es: 'Proxy SOCKS5 guardado' },
+  'Use Bitcoin Core': { fr: 'Utiliser Bitcoin Core', es: 'Usar Bitcoin Core' },
   'Choose where this wallet gets transaction activity.': {
     fr: 'Choisissez la source de l’activité de ce portefeuille.',
     es: 'Elige de dónde obtiene actividad esta cartera.'
@@ -16,6 +71,10 @@ export const settingsCopy = {
       fr: 'Les paiements entrants en attente apparaissent après confirmation. Groot valide les filtres et les blocs correspondants sur ce téléphone.',
       es: 'Los pagos entrantes pendientes aparecen tras confirmarse. Groot valida los filtros y bloques coincidentes en este teléfono.'
     },
+  'Used for activity sync, fee estimates, and broadcast.': {
+    fr: 'Utilisé pour synchroniser l’activité, estimer les frais et diffuser les transactions.',
+    es: 'Se usa para sincronizar la actividad, estimar las comisiones y transmitir las transacciones.'
+  },
   'Used for activity sync, fee estimates, and broadcast. Credentials are encrypted for this wallet.':
     {
       fr: 'Utilisé pour l’activité, les frais et la diffusion. Les identifiants sont chiffrés pour ce portefeuille.',

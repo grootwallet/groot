@@ -71,10 +71,15 @@ const hardwareTransport = readFileSync(
   new URL('../../../src-tauri/src/hardware.rs', import.meta.url),
   'utf8'
 );
-const nativeWallet = readFileSync(
-  new URL('../../../src-tauri/src/wallet.rs', import.meta.url),
-  'utf8'
-);
+const nativeWallet =
+  readFileSync(new URL('../../../src-tauri/src/wallet.rs', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(new URL('../../../src-tauri/src/wallet/profiles.rs', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(
+    new URL('../../../src-tauri/src/wallet/notification_delivery.rs', import.meta.url),
+    'utf8'
+  );
 
 describe('hardware receive verification UI', () => {
   it('catalogs every native hardware device status message', () => {
@@ -308,16 +313,19 @@ describe('hardware receive verification UI', () => {
     expect(multisigSetup).toContain(
       "{#if templateKind === 'standard'}<button onclick={scanHardware}"
     );
-    expect(multisigSetup).toContain('Jade/Jade Plus, BitBox02, and BitBox02 Nova');
+    expect(multisigSetup).toContain('Limited signer support');
+    expect(multisigSetup).toContain('Offline PSBT only');
+    expect(multisigSetup).toContain('Unsupported: Coldcard, Trezor, phone signers');
     expect(multisigSetup).toContain("if (templateKind !== 'standard')");
     expect(multisigReceive).toContain(
       '{#if !wallet?.recoveryTemplate}<HardwareReceiveVerification'
     );
-    expect(multisigSend).toContain(
-      '{#if !wallet?.recoveryTemplate}<Button variant="secondary" onclick={scan}'
+    expect(multisigSend).toMatch(
+      /\{#if wallet\?\.recoveryTemplate\}[\s\S]*?\{:else\}<Button size="large" class="full" onclick=\{scan\}/
     );
     expect(multisigSetup).toContain('use the offline PSBT workflow');
-    expect(multisigSend).toContain('Use offline PSBT signing for this delayed policy.');
+    expect(multisigSend).toContain('Sign on another device with a QR or file.');
+    expect(multisigSend).toContain('Direct USB signing is unavailable for this wallet policy.');
   });
 
   it('centralizes the bounded PIN and retry presentation', () => {
@@ -698,6 +706,15 @@ describe('hardware receive verification UI', () => {
     expect(signerSummary).toContain('aria-busy={loading}');
     expect(signerSummary).toContain('class="send-signer-placeholder"');
     expect(appCss).toContain('.send-signers.loading::after');
+  });
+
+  it('keeps structured path groups visible while multisig signatures are collected', () => {
+    expect(signerSummary).toContain('signerGroups?: PolicySignerGroup[]');
+    expect(signerSummary).toContain('signerGroupRequirement(group)');
+    expect(signerSummary).toContain('signerGroupSignedCount(group)');
+    expect(multisigSend).toContain(
+      'signerGroups={proposal.spendingPathDetails?.signerGroups ?? []}'
+    );
   });
 
   it('keeps the single-key transaction review visible while choosing a signing transport', () => {

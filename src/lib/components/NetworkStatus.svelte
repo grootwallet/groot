@@ -34,7 +34,7 @@
       $locale,
       nodeConfig
         ? nodeConfig.torProxy
-          ? 'Tor configured'
+          ? 'Saved Tor connection is no longer supported'
           : 'Direct connection'
         : locked && network === 'mainnet'
           ? 'Local or remote TLS'
@@ -45,7 +45,7 @@
     translate(
       $locale,
       syncSource?.type === 'compact_filters'
-        ? 'P2P compact filters'
+        ? 'Saved sync source is no longer supported'
         : syncSource?.type === 'bitcoin_core'
           ? 'Bitcoin Core RPC'
           : locked && network === 'mainnet'

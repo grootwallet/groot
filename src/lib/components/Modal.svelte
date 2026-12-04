@@ -164,7 +164,7 @@
   :global(.modal-layer):where(.modal-layer) {
     position: fixed;
     inset: 0;
-    height: 100dvh;
+    height: auto;
     box-sizing: border-box;
     z-index: 100;
     overflow: hidden;

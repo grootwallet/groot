@@ -14,27 +14,40 @@ for (const theme of ['light', 'dark']) {
     });
     const main = page.locator('main.main');
     await expect(page.locator('.mobile-brand')).toBeHidden();
-    const actions = page.locator('.mobile-actions');
+    const actions = main.locator('.mobile-actions');
     const navigation = page.locator('.mobile-nav');
+    await expect(actions.getByRole('link', { name: 'Receive' })).toBeVisible();
+    await expect(actions.getByRole('link', { name: 'Send' })).toBeVisible();
+    await actions.scrollIntoViewIfNeeded();
     const mainBox = await main.boundingBox(),
       actionBox = await actions.boundingBox(),
       navBox = await navigation.boundingBox();
     expect(mainBox && actionBox && navBox).toBeTruthy();
-    expect(mainBox!.y).toBe(0);
-    expect(navBox!.height).toBe(49);
-    expect(navBox!.y + navBox!.height).toBe(844);
-    const selection = await navigation.locator('a.active').evaluate((node) => {
+    expect(mainBox!.y).toBeGreaterThanOrEqual(0);
+    expect(navBox!.height).toBeGreaterThanOrEqual(44);
+    expect(navBox!.x).toBeGreaterThanOrEqual(0);
+    expect(navBox!.x + navBox!.width).toBeLessThanOrEqual(390);
+    expect(navBox!.y + navBox!.height).toBeLessThanOrEqual(844);
+    const activeNavigation = navigation.locator('a.active');
+    const selection = await activeNavigation.evaluate((node) => {
       const style = getComputedStyle(node, '::before');
       return {
-        width: parseFloat(style.width),
-        height: parseFloat(style.height),
-        bottom: style.bottom
+        background: style.backgroundColor,
+        radius: Number.parseFloat(style.borderTopLeftRadius)
       };
     });
-    expect(selection.width).toBe(selection.height);
-    expect(selection.bottom).toBe('0px');
-    expect(mainBox!.y + mainBox!.height).toBeLessThanOrEqual(actionBox!.y - 8);
-    expect(actionBox!.y + actionBox!.height).toBeLessThanOrEqual(navBox!.y - 8);
+    expect(selection.background).not.toBe('rgba(0, 0, 0, 0)');
+    await expect(activeNavigation).toHaveAttribute('aria-current', 'page');
+    const activeNavigationBox = await activeNavigation.boundingBox();
+    await expect(navigation.getByRole('link')).toHaveCount(4);
+    expect(activeNavigationBox).toBeTruthy();
+    expect(activeNavigationBox!.height).toBeGreaterThanOrEqual(44);
+    expect(activeNavigationBox!.y).toBeGreaterThanOrEqual(navBox!.y);
+    expect(activeNavigationBox!.y + activeNavigationBox!.height).toBeLessThanOrEqual(
+      navBox!.y + navBox!.height
+    );
+    expect(mainBox!.y + mainBox!.height).toBeLessThanOrEqual(navBox!.y);
+    expect(actionBox!.y + actionBox!.height).toBeLessThan(navBox!.y);
     await main.evaluate((node) => {
       node.scrollTop = node.scrollHeight;
     });

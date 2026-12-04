@@ -12,6 +12,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+cd "$repo_root"
+node --test "$repo_root/scripts/release/vendored-source.test.mjs"
+
 tracked_sboms="$(git -C "$repo_root" ls-files -- '*.cdx.json' '*.cdx.xml' '*.spdx.json' '*.spdx.xml')"
 if [[ -n "$tracked_sboms" ]]; then
   echo "Generated SBOMs are build evidence and must not be committed:" >&2
@@ -30,6 +33,8 @@ node -e '
   const fs = require("node:fs");
   const crypto = require("node:crypto");
   const childProcess = require("node:child_process");
+  const path = require("node:path");
+  const { vendoredSourceEvidence } = require("./scripts/release/vendored-source.mjs");
   const sbom = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
   const artifact = fs.readFileSync(process.argv[2]);
   const property = (name) => sbom.metadata.component.properties.find((item) => item.name === name)?.value;
@@ -45,5 +50,11 @@ node -e '
   const artifactDigest = crypto.createHash("sha256").update(artifact).digest("hex");
   if (sbom.metadata.component.hashes?.[0]?.alg !== "SHA-256" || sbom.metadata.component.hashes[0].content !== artifactDigest) process.exit(1);
   if (property("groot:artifact-filename") !== "Groot") process.exit(1);
+  for (const component of sbom.components.filter(item => item.properties?.some(entry => entry.name === "groot:source" && entry.value === "vendored-path"))) {
+    const value = name => component.properties.find(entry => entry.name === name)?.value;
+    const source = vendoredSourceEvidence(path.resolve(value("groot:vendored-source-path")), process.cwd());
+    if (component.hashes?.[0]?.content !== source.sha256 || value("groot:vendored-source-hash-format") !== source.format || value("groot:vendored-source-file-count") !== String(source.fileCount)) process.exit(1);
+    if (!component.licenses.every(entry => entry.license?.text?.content === source.licenseText)) process.exit(1);
+  }
 ' "$first" "$artifact" || { echo "SBOM structure, source identity, artifact binding, or license evidence is incomplete." >&2; exit 1; }
 echo "SBOM generation, locked-source identity, artifact binding, and license evidence are deterministic."
