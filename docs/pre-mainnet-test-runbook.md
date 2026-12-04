@@ -71,9 +71,9 @@ Run these stories in order:
 1. Create a 24-word software wallet, record its credential offline, restart, unlock, then recover it into a second disposable profile.
 2. Generate three differently labeled receive requests; inspect path/large QR, discard one unused request, fund another, mine, sync, and verify the used request cannot be discarded.
 3. Freeze/unfreeze coins; compare automatic and exact coin selection; reject wrong-network and malformed recipients.
-4. Send, reject a wrong PIN, sign with the correct PIN, broadcast, mine, restart, and inspect activity/details/notifications.
+4. Send, reject a wrong wallet passphrase, sign with the correct passphrase, broadcast, mine, restart, and inspect activity/details/notifications.
 5. Create an unconfirmed replaceable payment, use **Increase fee**, review the changed fee, sign/broadcast, mine, and confirm only the replacement wins.
-6. Create an unconfirmed payment with wallet change, use **Spend output (CPFP)**, review the child/package fee, sign/broadcast, mine, and confirm the package.
+6. Create an unconfirmed payment with wallet change, use **Speed up confirmation** → **Review additional fee**, sign/broadcast, mine, and confirm the payment.
 7. Create a 2-of-3 wallet, export BSMS and Groot JSON, reconstruct the same first address from each, and complete a two-signer file/UR PSBT round trip.
 8. Set a known recovery birthday and gap, perform full rescan, restart, and verify history/balance/labels. Repeat with a deliberately too-late birthday and confirm the documented omission warning.
 

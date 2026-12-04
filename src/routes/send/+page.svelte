@@ -65,7 +65,7 @@
     hasAddressPrefixForNetwork,
     normalizePermanentLabel
   } from '$lib/wallet/policy';
-  import { compactAddress, compactIdentifier } from '$lib/address-display';
+  import { compactAddress, compactIdentifier, groupAddressForDisplay } from '$lib/address-display';
   import {
     addressForHardwareDisplay,
     testnetAddressDisplayName
@@ -1572,7 +1572,7 @@
             </div>
             {#if (accelerationRequest.method === 'rbf' && rbfQuote) || (accelerationRequest.method === 'cpfp' && cpfpQuote)}
               <div class="acceleration-default-choice">
-                <span>{translate($locale, 'You will spend this much more')}</span>
+                <span>{translate($locale, 'Additional fee')}</span>
                 <Amount
                   value={accelerationRequest.method === 'rbf'
                     ? (rbfQuote?.incrementalFee ?? 0)
@@ -1584,7 +1584,7 @@
                     $locale,
                     accelerationRequest.method === 'rbf'
                       ? 'Your payment amount and recipient will not change.'
-                      : 'This child fee helps the parent and child confirm together.'
+                      : 'This extra fee may help the payment confirm sooner.'
                   )}
                 </p>
               </div>
@@ -1981,20 +1981,29 @@
         {:else if (step === 2 || accelerationConfirmed) && proposal}
           <section class="form-card">
             <div class="review-amount">
-              <span>{translate($locale, 'You send')}</span><Amount
-                value={proposal.amount}
+              <span
+                >{translate(
+                  $locale,
+                  proposal.acceleration?.method === 'cpfp' ? 'Additional fee' : 'You send'
+                )}</span
+              ><Amount
+                value={proposal.acceleration?.method === 'cpfp'
+                  ? proposal.acceleration.incrementalFee
+                  : proposal.amount}
                 interactive
               />
             </div>
             <dl class="details-list">
-              <div>
+              <div class="review-recipient-row">
                 <dt>{translate($locale, 'To')}</dt>
                 <dd>
                   <button
-                    class="address-review-trigger mono"
-                    aria-label={translate($locale, 'View complete recipient address')}
+                    class="address-review-trigger mono review-recipient-address"
+                    aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${proposal.recipient}`}`}
                     onclick={() => (addressOpen = true)}
-                    >{compactAddress(proposal.recipient)}</button
+                    >{$discreetMode
+                      ? compactAddress(proposal.recipient)
+                      : groupAddressForDisplay(proposal.recipient).join(' ')}</button
                   >
                 </dd>
               </div>
@@ -2077,14 +2086,16 @@
               )}
             >
               <dl class="details-list">
-                <div>
+                <div class="review-recipient-row">
                   <dt>{translate($locale, 'To')}</dt>
                   <dd>
                     <button
-                      class="address-review-trigger mono"
-                      aria-label={translate($locale, 'View complete recipient address')}
+                      class="address-review-trigger mono review-recipient-address"
+                      aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${proposal.recipient}`}`}
                       onclick={() => (addressOpen = true)}
-                      >{compactAddress(proposal.recipient)}</button
+                      >{$discreetMode
+                        ? compactAddress(proposal.recipient)
+                        : groupAddressForDisplay(proposal.recipient).join(' ')}</button
                     >
                   </dd>
                 </div>
@@ -2219,15 +2230,17 @@
               aria-label={translate($locale, 'Transaction authorization review')}
             >
               <dl class="details-list">
-                <div>
+                <div class="review-recipient-row">
                   <dt>{translate($locale, 'To')}</dt>
                   <dd>
                     <button
                       type="button"
-                      class="address-review-trigger mono"
-                      aria-label={translate($locale, 'View complete recipient address')}
+                      class="address-review-trigger mono review-recipient-address"
+                      aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${proposal.recipient}`}`}
                       onclick={() => (addressOpen = true)}
-                      >{compactAddress(proposal.recipient)}</button
+                      >{$discreetMode
+                        ? compactAddress(proposal.recipient)
+                        : groupAddressForDisplay(proposal.recipient).join(' ')}</button
                     >
                   </dd>
                 </div>
@@ -2281,9 +2294,12 @@
               disabled={!passphrase || retryAfterSeconds > 0}
               loading={broadcasting}
               loadingLabel={translate($locale, 'Signing & broadcasting…')}
-              >{translate($locale, 'Sign & broadcast')}
-              {formatAmount(Number(proposal.amount), $denomination)}
-              {amountUnit($denomination)}</Button
+              >{#if proposal.acceleration?.method === 'cpfp'}{translate(
+                  $locale,
+                  'Sign & broadcast fee increase'
+                )}{:else}{translate($locale, 'Sign & broadcast')}
+                {formatAmount(Number(proposal.amount), $denomination)}
+                {amountUnit($denomination)}{/if}</Button
             >
             <Button
               variant="ghost"
@@ -2315,6 +2331,9 @@
                     : 'Payment sent'
               )}
             </h2>
+            {#if accelerationMethod === 'cpfp'}<span class="success-fee-label"
+                >{translate($locale, 'Additional fee')}</span
+              >{/if}
             <div class="success-amount">
               <Amount
                 value={accelerationMethod === 'cpfp' ? Number(proposal?.fee ?? 0) : sentAmount}
@@ -2324,7 +2343,7 @@
             <p>
               {#if accelerationMethod === 'cpfp'}{translate(
                   $locale,
-                  'The additional fee was accepted. Your payment is waiting for confirmation.'
+                  'The additional fee was accepted. Confirmation is pending.'
                 )}{:else if accelerationMethod === 'rbf'}{translate(
                   $locale,
                   'The higher fee was accepted. Your payment amount and recipient stayed the same.'
@@ -2352,10 +2371,9 @@
               >{#if broadcastTxidCopied}<Check size={16} />{:else}<Copy size={16} />{/if}</button
             >
             <div class="success-actions">
-              <Button disabled={persistencePending} onclick={startNextPayment}
+              <Button href="/activity">{translate($locale, 'View transaction')}</Button>
+              <Button variant="secondary" disabled={persistencePending} onclick={startNextPayment}
                 >{translate($locale, 'Make another payment')}</Button
-              ><Button variant="secondary" href="/activity"
-                >{translate($locale, 'View transaction')}</Button
               >
             </div>
             {#if broadcastExplorerUrl}<div class="explorer-panel">
@@ -2410,20 +2428,30 @@
           aria-label={translate($locale, 'Authoritative transaction details')}
         >
           <div class="hardware-review-amount">
-            <span>{translate($locale, 'You send')}</span><Amount
-              value={proposal.amount}
+            <span
+              >{translate(
+                $locale,
+                proposal.acceleration?.method === 'cpfp' ? 'Additional fee' : 'You send'
+              )}</span
+            ><Amount
+              value={proposal.acceleration?.method === 'cpfp'
+                ? proposal.acceleration.incrementalFee
+                : proposal.amount}
               interactive
             />
           </div>
           <dl class="details-list hardware-review-primary">
-            <div>
+            <div class="review-recipient-row">
               <dt>{translate($locale, 'To')}</dt>
               <dd>
                 <button
                   type="button"
-                  class="compact-address-button"
+                  class="compact-address-button review-recipient-address"
+                  aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${hardwareRecipient}`}`}
                   onclick={() => (hardwareAddressOpen = true)}
-                  >{compactAddress(hardwareRecipient)}</button
+                  >{$discreetMode
+                    ? compactAddress(hardwareRecipient)
+                    : groupAddressForDisplay(hardwareRecipient).join(' ')}</button
                 >
               </dd>
             </div>
@@ -2876,6 +2904,30 @@
 
   :global(.sign-card):where(.sign-card) {
     text-align: center;
+  }
+  .send-page .review-recipient-row {
+    display: block;
+    padding-block: 10px;
+  }
+  .send-page .review-recipient-row dd {
+    width: 100%;
+    max-width: 100%;
+    margin-top: 5px;
+    text-align: left;
+  }
+  .send-page .review-recipient-row .review-recipient-address {
+    max-width: 100%;
+    margin-left: 0;
+    padding-inline: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: left;
+  }
+  .send-page .success-fee-label {
+    display: block;
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: var(--font-size-meta);
   }
   :global(.sign-card):where(.sign-card) :global(.sign-icon) {
     margin: 5px auto 18px;

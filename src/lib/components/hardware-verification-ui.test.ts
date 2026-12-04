@@ -320,11 +320,12 @@ describe('hardware receive verification UI', () => {
     expect(multisigReceive).toContain(
       '{#if !wallet?.recoveryTemplate}<HardwareReceiveVerification'
     );
-    expect(multisigSend).toContain(
-      '{#if !wallet?.recoveryTemplate}<Button variant="secondary" onclick={scan}'
+    expect(multisigSend).toMatch(
+      /\{#if wallet\?\.recoveryTemplate\}[\s\S]*?\{:else\}<Button size="large" class="full" onclick=\{scan\}/
     );
     expect(multisigSetup).toContain('use the offline PSBT workflow');
-    expect(multisigSend).toContain('Use offline PSBT signing for this delayed policy.');
+    expect(multisigSend).toContain('Sign on another device with a QR or file.');
+    expect(multisigSend).toContain('Direct USB signing is unavailable for this wallet policy.');
   });
 
   it('centralizes the bounded PIN and retry presentation', () => {

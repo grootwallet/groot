@@ -1020,23 +1020,22 @@ export const multisigCopy = {
       fr: 'La version HWI intégrée à Groot ne prend en charge que le multisignature standard. Ajoutez les clés publiques par fichier ou saisie manuelle et utilisez le flux PSBT hors ligne.',
       es: 'La versión HWI integrada en Groot solo admite multifirma estándar. Añade las claves públicas mediante archivo o entrada manual y usa el flujo PSBT sin conexión.'
     },
-  'Hardware address display is unavailable for this delayed policy.': {
-    fr: 'L’affichage de l’adresse sur un appareil matériel est indisponible pour cette politique différée.',
-    es: 'La visualización de la dirección en un dispositivo no está disponible para esta política diferida.'
+  'Check this address before sharing it.': {
+    fr: 'Vérifiez cette adresse avant de la communiquer.',
+    es: 'Comprueba esta dirección antes de compartirla.'
   },
-  'Verify the descriptor and address with an independent Miniscript-aware tool. Groot’s pinned HWI release cannot display this policy safely.':
-    {
-      fr: 'Vérifiez le descripteur et l’adresse avec un outil indépendant compatible avec Miniscript. La version HWI intégrée à Groot ne peut pas afficher cette politique en toute sécurité.',
-      es: 'Verifica el descriptor y la dirección con una herramienta independiente compatible con Miniscript. La versión HWI integrada en Groot no puede mostrar esta política de forma segura.'
-    },
-  'Use offline PSBT signing for this delayed policy.': {
-    fr: 'Utilisez la signature PSBT hors ligne pour cette politique différée.',
-    es: 'Usa la firma PSBT sin conexión para esta política diferida.'
+  'Groot cannot show this delayed-policy address on your hardware signer.': {
+    fr: 'Groot ne peut pas afficher cette adresse à accès différé sur votre signataire matériel.',
+    es: 'Groot no puede mostrar esta dirección de acceso diferido en tu firmante físico.'
   },
-  'USB hardware signing is blocked because Groot’s pinned HWI release cannot execute this Miniscript policy safely.':
+  'How to check safely': {
+    fr: 'Comment vérifier en sécurité',
+    es: 'Cómo comprobarla de forma segura'
+  },
+  'Use a separate Miniscript-aware tool to compare this address with your saved public wallet policy. Groot’s current hardware connection cannot display this policy.':
     {
-      fr: 'La signature matérielle USB est bloquée, car la version HWI intégrée à Groot ne peut pas exécuter cette politique Miniscript en toute sécurité.',
-      es: 'La firma con dispositivo USB está bloqueada porque la versión HWI integrada en Groot no puede ejecutar esta política Miniscript de forma segura.'
+      fr: 'Utilisez un outil distinct compatible avec Miniscript pour comparer cette adresse avec la politique publique sauvegardée du portefeuille. La connexion matérielle actuelle de Groot ne peut pas afficher cette politique.',
+      es: 'Usa una herramienta independiente compatible con Miniscript para comparar esta dirección con la política pública guardada de la cartera. La conexión actual de Groot con el firmante físico no puede mostrar esta política.'
     },
   'Partner continuity': { fr: 'Continuité du couple', es: 'Continuidad de pareja' },
   'Family continuity': { fr: 'Continuité familiale', es: 'Continuidad familiar' },

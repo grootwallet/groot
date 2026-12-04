@@ -46,7 +46,7 @@ describe('send review layout', () => {
 
   it('returns a completed multisig payment to the selected wallet overview', () => {
     expect(multisigSend).toContain(
-      `<Button href="/">{translate($locale, 'Return to wallet')}</Button>`
+      `<Button variant="secondary" href="/">{translate($locale, 'Return to wallet')}</Button>`
     );
     expect(multisigSend).not.toContain(
       `<Button href="/multisig">{translate($locale, 'Return to wallet')}</Button>`
@@ -125,10 +125,12 @@ describe('send review layout', () => {
     expect(singleSend.match(/<TransactionReviewDetails[\s\S]*?interactiveAmounts/g)?.length).toBe(
       4
     );
-    expect(
-      singleSend.match(/<Amount\s+value=\{proposal\.amount\}\s+interactive\s*\/>/g)?.length
-    ).toBe(4);
-    expect(multisigSend).toContain('<Amount value={Number(proposal.amount)} interactive />');
+    for (const route of [singleSend, multisigSend]) {
+      expect(route).toContain("proposal.acceleration?.method === 'cpfp'");
+      expect(route).toContain('proposal.acceleration.incrementalFee');
+      expect(route).toContain('class="review-recipient-row"');
+      expect(route).toContain('groupAddressForDisplay(proposal.recipient)');
+    }
     expect(multisigSend.match(/<TransactionReviewDetails[\s\S]*?interactiveAmounts/g)?.length).toBe(
       2
     );
@@ -191,7 +193,7 @@ describe('send review layout', () => {
 
   it('keeps RBF cost simple by default and moves rate controls behind disclosures', () => {
     for (const route of [singleSend, multisigSend]) {
-      expect(route).toContain("'You will spend this much more'");
+      expect(route).toContain("'Additional fee'");
       expect(route).toContain('class="acceleration-default-choice"');
       expect(route).toContain('class="acceleration-optional-control acceleration-more-details"');
       expect(route).toContain("'View more details'");
@@ -201,7 +203,7 @@ describe('send review layout', () => {
       expect(route).not.toContain("'View fee details'");
       expect(route).toContain("'Transaction accelerated'");
       expect(route).toContain('class="success-amount"');
-      expect(route).toContain('variant="secondary" href="/activity"');
+      expect(route).toContain('<Button href="/activity">');
     }
     expect(appCss).toMatch(/\.success-state \.success-amount\s*\{[^}]*font-size: 24px/s);
   });

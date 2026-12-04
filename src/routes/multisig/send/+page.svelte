@@ -72,7 +72,7 @@
     validPolicyMaturity,
     walletPolicyPresentation
   } from '$lib/wallet/policy';
-  import { compactAddress, compactIdentifier } from '$lib/address-display';
+  import { compactAddress, compactIdentifier, groupAddressForDisplay } from '$lib/address-display';
   import {
     accelerationOriginalConfirmed,
     accelerationUnavailableDescription,
@@ -164,6 +164,7 @@
   let selectedLabels = $state<string[]>([]);
   let broadcastTxidCopied = $state(false);
   let psbtCopied = $state(false);
+  let signingMethodsOpen = $state(false);
   let labelSuggestions = $state<LabelSuggestion[]>([]);
   let visibleSuggestions = $derived(
     visibleLabelSuggestions(labelSuggestions, label, VISIBLE_LABEL_SUGGESTION_LIMIT, selectedLabels)
@@ -2086,6 +2087,9 @@
                       : 'Transaction broadcast'
               )}
             </h2>
+            {#if proposal?.acceleration?.method === 'cpfp'}<span class="success-fee-label"
+                >{translate($locale, 'Additional fee')}</span
+              >{/if}
             {#if proposal}<div class="success-amount">
                 <Amount
                   value={proposal.acceleration?.method === 'cpfp'
@@ -2100,7 +2104,7 @@
                   'The higher fee was accepted. Your payment amount and recipient stayed the same.'
                 )}{:else if proposal?.acceleration?.method === 'cpfp'}{translate(
                   $locale,
-                  'The additional fee was accepted. Your payment is waiting for confirmation.'
+                  'The additional fee was accepted. Confirmation is pending.'
                 )}{:else}{translate($locale, 'The signed transaction was accepted by the')}
                 {networkName(defaultConfig.network)}
                 {translate($locale, 'network.')}{/if}
@@ -2120,10 +2124,8 @@
               >{#if broadcastTxidCopied}<Check size={16} />{:else}<Copy size={16} />{/if}</button
             >
             <div class="success-actions">
-              <Button href="/">{translate($locale, 'Return to wallet')}</Button>
-              <Button variant="secondary" href="/activity"
-                >{translate($locale, 'View transaction')}</Button
-              >
+              <Button href="/activity">{translate($locale, 'View transaction')}</Button>
+              <Button variant="secondary" href="/">{translate($locale, 'Return to wallet')}</Button>
             </div>
             {#if broadcastExplorerUrl}<div class="explorer-panel">
                 <button class="explorer-link" type="button" onclick={openBroadcastExplorer}
@@ -2184,7 +2186,7 @@
             </div>
             {#if (accelerationRequest.method === 'rbf' && rbfQuote) || (accelerationRequest.method === 'cpfp' && cpfpQuote)}
               <div class="acceleration-default-choice">
-                <span>{translate($locale, 'You will spend this much more')}</span>
+                <span>{translate($locale, 'Additional fee')}</span>
                 <Amount
                   value={accelerationRequest.method === 'rbf'
                     ? (rbfQuote?.incrementalFee ?? 0)
@@ -2196,7 +2198,7 @@
                     $locale,
                     accelerationRequest.method === 'rbf'
                       ? 'Your payment amount and recipient will not change.'
-                      : 'This child fee helps the parent and child confirm together.'
+                      : 'This extra fee may help the payment confirm sooner.'
                   )}
                 </p>
               </div>
@@ -2828,23 +2830,32 @@
                 <span
                   >{translate(
                     $locale,
-                    renewalMode
-                      ? 'New protected coin'
-                      : delayedSpendMode
-                        ? 'Recipient receives'
-                        : 'You send'
+                    proposal.acceleration?.method === 'cpfp'
+                      ? 'Additional fee'
+                      : renewalMode
+                        ? 'New protected coin'
+                        : delayedSpendMode
+                          ? 'Recipient receives'
+                          : 'You send'
                   )}</span
-                ><Amount value={Number(proposal.amount)} interactive />
+                ><Amount
+                  value={proposal.acceleration?.method === 'cpfp'
+                    ? Number(proposal.acceleration.incrementalFee)
+                    : Number(proposal.amount)}
+                  interactive
+                />
               </div>
               <dl class="details-list proposal-review-primary">
-                <div>
+                <div class="review-recipient-row">
                   <dt>{translate($locale, renewalMode ? 'New wallet address' : 'To')}</dt>
                   <dd>
                     <button
-                      class="address-review-trigger mono"
-                      aria-label={translate($locale, 'View complete recipient address')}
+                      class="address-review-trigger mono review-recipient-address"
+                      aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${proposal.recipient}`}`}
                       onclick={() => (addressOpen = true)}
-                      >{compactAddress(proposal.recipient)}</button
+                      >{$discreetMode
+                        ? compactAddress(proposal.recipient)
+                        : groupAddressForDisplay(proposal.recipient).join(' ')}</button
                     >
                   </dd>
                 </div>
@@ -2965,45 +2976,57 @@
                     'This proposal uses coins no longer available in this wallet. Sync, then cancel it and prepare a new payment. Do not sign or broadcast this PSBT.'
                   )}
                 />{:else}
-                {#if !proposal.canFinalize}<div class="psbt-actions">
-                    {#if !wallet?.recoveryTemplate}<Button variant="secondary" onclick={scan}
-                        ><Cpu size={16} />{translate($locale, 'Sign with device')}</Button
-                      >{/if}<Button variant="secondary" onclick={showPsbtQr}
-                      ><QrCode size={16} />{translate($locale, 'Show unsigned QR')}</Button
-                    ><Button
-                      variant="secondary"
-                      onclick={() => {
-                        scannedFrames = [];
-                        qrScanOpen = true;
-                      }}><ScanLine size={16} />{translate($locale, 'Scan signed QR')}</Button
-                    ><Button variant="secondary" onclick={openPsbtImport}
-                      ><FileUp size={16} />{translate($locale, 'Import signed PSBT')}</Button
-                    ><Button variant="secondary" onclick={copyPsbt}
-                      >{#if psbtCopied}<Check size={16} />{:else}<Copy size={16} />{/if}{translate(
-                        $locale,
-                        'Copy PSBT'
-                      )}</Button
-                    ><Button
-                      variant="secondary"
+                {#if !proposal.canFinalize}
+                  {#if wallet?.recoveryTemplate}<Button
+                      size="large"
+                      class="full"
                       loading={savingPsbt}
                       loadingLabel={translate($locale, 'Saving PSBT…')}
                       onclick={saveProposalPsbt}
                       ><Download size={16} />{translate($locale, 'Save PSBT')}</Button
-                    >
-                  </div>{/if}
+                    >{:else}<Button size="large" class="full" onclick={scan}
+                      ><Cpu size={16} />{translate($locale, 'Sign with device')}</Button
+                    >{/if}
+                  <details
+                    class="signing-methods signed-psbt-options acceleration-optional-control"
+                    bind:open={signingMethodsOpen}
+                  >
+                    <summary>{translate($locale, 'Other ways to sign')}</summary>
+                    <div class="psbt-actions">
+                      <Button variant="secondary" onclick={showPsbtQr}
+                        ><QrCode size={16} />{translate($locale, 'Show unsigned QR')}</Button
+                      ><Button
+                        variant="secondary"
+                        onclick={() => {
+                          scannedFrames = [];
+                          qrScanOpen = true;
+                        }}><ScanLine size={16} />{translate($locale, 'Scan signed QR')}</Button
+                      ><Button variant="secondary" onclick={openPsbtImport}
+                        ><FileUp size={16} />{translate($locale, 'Import signed PSBT')}</Button
+                      ><Button variant="secondary" onclick={copyPsbt}
+                        >{#if psbtCopied}<Check size={16} />{:else}<Copy
+                            size={16}
+                          />{/if}{translate($locale, 'Copy PSBT')}</Button
+                      >{#if !wallet?.recoveryTemplate}<Button
+                          variant="secondary"
+                          loading={savingPsbt}
+                          loadingLabel={translate($locale, 'Saving PSBT…')}
+                          onclick={saveProposalPsbt}
+                          ><Download size={16} />{translate($locale, 'Save PSBT')}</Button
+                        >{/if}
+                    </div>
+                  </details>
+                {/if}
                 {#if !proposal.canFinalize && wallet?.recoveryTemplate}<div
                     class="selection-review"
                     role="note"
                   >
                     <strong
-                      >{translate(
-                        $locale,
-                        'Use offline PSBT signing for this delayed policy.'
-                      )}</strong
+                      >{translate($locale, 'Sign on another device with a QR or file.')}</strong
                     ><span
                       >{translate(
                         $locale,
-                        'USB hardware signing is blocked because Groot’s pinned HWI release cannot execute this Miniscript policy safely.'
+                        'Direct USB signing is unavailable for this wallet policy.'
                       )}</span
                     >
                   </div>{/if}
@@ -3130,20 +3153,30 @@
               {translate($locale, 'Step 2 of 2 · Transaction review')}
             </p>{/if}
           <div class="hardware-review-amount">
-            <span>{translate($locale, 'You send')}</span><Amount
-              value={Number(proposal.amount)}
+            <span
+              >{translate(
+                $locale,
+                proposal.acceleration?.method === 'cpfp' ? 'Additional fee' : 'You send'
+              )}</span
+            ><Amount
+              value={proposal.acceleration?.method === 'cpfp'
+                ? Number(proposal.acceleration.incrementalFee)
+                : Number(proposal.amount)}
               interactive
             />
           </div>
           <dl class="details-list hardware-review-primary">
-            <div>
+            <div class="review-recipient-row">
               <dt>{translate($locale, 'To')}</dt>
               <dd>
                 <button
                   type="button"
-                  class="compact-address-button"
+                  class="compact-address-button review-recipient-address"
+                  aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${hardwareRecipient}`}`}
                   onclick={() => (hardwareAddressOpen = true)}
-                  >{compactAddress(hardwareRecipient)}</button
+                  >{$discreetMode
+                    ? compactAddress(hardwareRecipient)
+                    : groupAddressForDisplay(hardwareRecipient).join(' ')}</button
                 >
               </dd>
             </div>
@@ -3731,6 +3764,30 @@
   .send-page :global(.signing-transport-error) {
     margin-top: 14px;
   }
+  .send-page .review-recipient-row {
+    display: block;
+    padding-block: 10px;
+  }
+  .send-page .review-recipient-row dd {
+    width: 100%;
+    max-width: 100%;
+    margin-top: 5px;
+    text-align: left;
+  }
+  .send-page .review-recipient-row .review-recipient-address {
+    max-width: 100%;
+    margin-left: 0;
+    padding-inline: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: left;
+  }
+  .send-page .success-fee-label {
+    display: block;
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: var(--font-size-meta);
+  }
 
   /* Keep the original cascade weight while constraining these rules to this owner. */
 
@@ -3938,6 +3995,9 @@
   .signed-psbt-options {
     margin-top: 14px;
     border-bottom: 0;
+  }
+  .signing-methods > .psbt-actions {
+    margin: 0 0 14px;
   }
   .signed-psbt-options > :global(.button) {
     margin: 0 0 12px;

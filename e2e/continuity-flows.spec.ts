@@ -38,7 +38,7 @@ for (const family of [false, true]) {
 test('Partner coins show every spending path and exact per-coin block status', async ({ page }) => {
   await page.goto('/coins?fixture-continuity=partner');
 
-  const timelineNote = page.locator('.coin-list > .warning-notice.coin-timeline-note');
+  const timelineNote = page.locator('.coin-timeline-note');
   await expect(timelineNote).toContainText(
     'Delayed spending paths become available separately for each coin. The primary path remains available.'
   );
@@ -138,6 +138,80 @@ test('Partner coins show every spending path and exact per-coin block status', a
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('coin warnings and expanded selection remain usable at both widths', async ({ page }) => {
+  for (const viewport of [
+    { width: 1180, height: 780 },
+    { width: 390, height: 844 }
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/coins?fixture-continuity=partner');
+    const notice = page.locator('.coin-timeline-note');
+    const firstCoin = page.locator('.coin-row').first();
+    const noticeBox = await notice.boundingBox();
+    const coinBox = await firstCoin.boundingBox();
+    expect(noticeBox).not.toBeNull();
+    expect(coinBox).not.toBeNull();
+    expect(coinBox!.y - (noticeBox!.y + noticeBox!.height)).toBeGreaterThanOrEqual(15);
+    expect(await firstCoin.evaluate((coin) => getComputedStyle(coin).cursor)).not.toBe('pointer');
+
+    const iconBox = await firstCoin.locator('.coin-icon').boundingBox();
+    expect(iconBox).not.toBeNull();
+    await page.mouse.click(iconBox!.x + iconBox!.width / 2, iconBox!.y + iconBox!.height / 2);
+    await expect(firstCoin).toHaveClass(/selected/);
+    await page.mouse.click(iconBox!.x + iconBox!.width + 5, iconBox!.y + iconBox!.height / 2);
+    await expect(firstCoin).not.toHaveClass(/selected/);
+
+    await firstCoin.locator('.coin-details-toggle').click();
+    const selection = firstCoin.locator('.coin-row-selection');
+    const selectionBox = await selection.boundingBox();
+    const detailsBox = await firstCoin.locator('.coin-details').boundingBox();
+    expect(selectionBox).not.toBeNull();
+    expect(detailsBox).not.toBeNull();
+    expect(selectionBox!.y + selectionBox!.height).toBeLessThanOrEqual(detailsBox!.y);
+    await selection.focus();
+    await expect(selection).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(firstCoin).toHaveClass(/selected/);
+    await firstCoin.locator('.coin-detail-group summary').first().click();
+    await expect(firstCoin).toHaveClass(/selected/);
+  }
+});
+
+test('delayed-policy receive explains the independent check before address actions', async ({
+  page
+}) => {
+  for (const viewport of [
+    { width: 1180, height: 780 },
+    { width: 390, height: 844 }
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/multisig/receive?fixture-continuity=partner');
+    const warning = page.locator('.receive-policy-warning');
+    await expect(warning).toContainText('Check this address before sharing it.');
+    await expect(warning).toContainText(
+      'Groot cannot show this delayed-policy address on your hardware signer.'
+    );
+    await expect(
+      page.getByText('Verify on a wallet signer before sharing this address.')
+    ).toHaveCount(0);
+    const addressBox = await page.locator('.receive-card .address-box').boundingBox();
+    const warningBox = await warning.boundingBox();
+    const actionsBox = await page.locator('.receive-actions').boundingBox();
+    expect(addressBox).not.toBeNull();
+    expect(warningBox).not.toBeNull();
+    expect(actionsBox).not.toBeNull();
+    expect(warningBox!.y - (addressBox!.y + addressBox!.height)).toBeGreaterThanOrEqual(15);
+    expect(actionsBox!.y - (warningBox!.y + warningBox!.height)).toBeGreaterThanOrEqual(15);
+    const instructions = warning.locator('details');
+    await expect(instructions).not.toHaveAttribute('open', '');
+    await instructions.locator('summary').focus();
+    await expect(instructions.locator('summary')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(instructions).toHaveAttribute('open', '');
+    await expect(warning).toContainText('Use a separate Miniscript-aware tool');
+  }
+});
+
 test('Family assistance presents two required role groups instead of a flat threshold', async ({
   page
 }) => {
@@ -206,6 +280,11 @@ test('Continuity overview explains named paths without a single-backup-key claim
   page
 }) => {
   await page.goto('/multisig?fixture-continuity=partner');
+  await expect(
+    page.getByText('Your signers approve payments; Groot holds no signing keys here.', {
+      exact: true
+    })
+  ).toBeVisible();
   const pathPanel = page.locator('.policy-maturity-panel');
   await expect(pathPanel.getByRole('heading', { name: 'Spending paths' })).toBeVisible();
   await expect(
@@ -275,6 +354,9 @@ test('Family assistance keeps collecting until both required role groups sign', 
   await page.getByLabel('Bitcoin address').fill('bcrt1qdummy00085n8k2r7v4cx9s6jlawephgzuqf5t8ul');
   await page.getByLabel('Label', { exact: true }).fill('Family role fixture');
   await page.getByRole('button', { name: /Review .*payment/ }).click();
+  await expect(page.getByRole('button', { name: 'Save PSBT' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign with device' })).toHaveCount(0);
+  await page.locator('.signing-methods summary').click();
   for (let signer = 0; signer < 3; signer++) {
     await page.getByRole('button', { name: 'Import signed PSBT', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Import signed PSBT' });

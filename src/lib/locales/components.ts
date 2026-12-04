@@ -490,7 +490,18 @@ export const componentCopy = {
     fr: 'Les espaces sont uniquement visuels. La copie utilise toujours la valeur exacte.',
     es: 'Los espacios son solo visuales. Al copiar siempre se usa el valor exacto.'
   },
-  'Spend output (CPFP)': { fr: 'Dépenser la sortie (CPFP)', es: 'Gastar salida (CPFP)' },
+  'Speed up confirmation': {
+    fr: 'Accélérer la confirmation',
+    es: 'Acelerar la confirmación'
+  },
+  'Review additional fee': {
+    fr: 'Vérifier les frais supplémentaires',
+    es: 'Revisar la comisión adicional'
+  },
+  'Review the additional network fee before signing.': {
+    fr: 'Vérifiez les frais réseau supplémentaires avant de signer.',
+    es: 'Revisa la comisión de red adicional antes de firmar.'
+  },
   'Spending policy': { fr: 'Politique de dépense', es: 'Política de gasto' },
   'Standard multipath form: branch 0 receives, branch 1 creates change.': {
     fr: 'Forme multichemin standard : la branche 0 reçoit, la branche 1 crée la monnaie.',

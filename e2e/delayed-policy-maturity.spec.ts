@@ -10,7 +10,7 @@ test('shows security-accurate delayed-policy state across overview, coins, and p
   await expect(overview).toContainText('Next key change in 820 blocks');
   await overview.getByRole('link', { name: 'Review coins' }).click();
 
-  const timelineNote = page.locator('.coin-list > .warning-notice.coin-timeline-note');
+  const timelineNote = page.locator('.coin-timeline-note');
   await expect(timelineNote).toContainText('Each coin has its own protection timeline.');
   await expect(timelineNote).toContainText(
     'Recovery-key access becomes available separately for each coin. Your normal keys keep working.'
@@ -105,8 +105,9 @@ test('renews one mature coin without merging another coin', async ({ page }) => 
     page.getByText(/Only this coin moves. The network fee is the only amount leaving your wallet/)
   ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign with device' })).not.toBeVisible();
-  await expect(page.getByText('Use offline PSBT signing for this delayed policy.')).toBeVisible();
+  await expect(page.getByText('Sign on another device with a QR or file.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save PSBT' })).toBeVisible();
+  await page.locator('.signing-methods summary').click();
   await expect(page.getByRole('button', { name: 'Import signed PSBT' })).toBeVisible();
 });
 

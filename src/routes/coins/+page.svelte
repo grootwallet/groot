@@ -594,12 +594,8 @@
       onretry={load}
     />
   {:else if sortedUtxos.length}
-    <section class="coin-list selectable">
-      {#if maturitySummary}<WarningNotice
-          element="aside"
-          class="coin-timeline-note"
-          ariaLive="polite"
-        >
+    {#if maturitySummary}<div class="coin-timeline-spacing">
+        <WarningNotice element="aside" class="coin-timeline-note" ariaLive="polite">
           <AlertTriangle size={15} />
           <span>
             <strong>{translate($locale, 'Each coin has its own protection timeline.')}</strong>
@@ -624,7 +620,9 @@
                 onclick={syncNow}><RefreshCw size={14} />{translate($locale, 'Sync now')}</Button
               >{/if}
           </span>
-        </WarningNotice>{/if}
+        </WarningNotice>
+      </div>{/if}
+    <section class="coin-list selectable" class:after-timeline={Boolean(maturitySummary)}>
       {#each sortedUtxos as utxo (utxo.outpoint)}
         {@const reuse = reuseFor(utxo.outpoint)}
         {@const linkedCoins = linkedCoinsFor(utxo.outpoint)}
@@ -1289,6 +1287,12 @@
     border-radius: var(--radius-panel);
     overflow: hidden;
   }
+  .coin-timeline-spacing {
+    margin-top: 18px;
+  }
+  .coin-list.after-timeline {
+    margin-top: 16px;
+  }
   :global(.coin-list):where(.coin-list) > :global(article.coin-row) {
     position: relative;
     min-height: 89px;
@@ -1304,13 +1308,31 @@
       box-shadow 150ms ease;
   }
   :global(.coin-row-selection):where(.coin-row-selection) {
-    position: absolute;
+    position: relative;
     z-index: 1;
-    inset: 0;
+    grid-column: 2 / 4;
+    grid-row: 1;
     width: 100%;
+    height: 100%;
     border: 0;
     background: transparent;
     cursor: pointer;
+  }
+  :global(.coin-check):where(.coin-check) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  :global(.coin-icon):where(.coin-icon) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  :global(.coin-main):where(.coin-main) {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  :global(.coin-meta):where(.coin-meta) {
+    grid-column: 4;
+    grid-row: 1;
   }
   :global(.coin-row-selection:focus-visible):where(.coin-row-selection) {
     outline: 2px solid var(--focus);
@@ -1325,10 +1347,8 @@
     position: relative;
     z-index: 2;
   }
-  :global(.coin-list.selectable):where(.coin-list) > :global(article.coin-row:not(.frozen)) {
-    cursor: pointer;
-  }
-  :global(.coin-list.selectable):where(.coin-list) > :global(article.coin-row:not(.frozen):hover) {
+  :global(.coin-list.selectable):where(.coin-list)
+    > :global(article.coin-row:not(.frozen):has(> .coin-row-selection:hover, > .coin-check:hover)) {
     background: color-mix(in srgb, var(--fr-blue) 4%, var(--panel));
   }
   :global(.coin-list.selectable):where(.coin-list) > :global(article.coin-row.selected) {
@@ -2140,6 +2160,7 @@
     }
     :global(.coin-meta):where(.coin-meta) {
       grid-column: 3;
+      grid-row: 2;
       text-align: left;
       flex-direction: row;
       align-items: center;

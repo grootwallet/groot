@@ -26,7 +26,7 @@ const internalTextOverrides = new Map([
   ],
   [
     'src/routes/multisig/receive/+page.svelte',
-    '383daa84ea10c0d3043ebf5409eefcf8eca07286bdabb3bfa09df183b1145c94'
+    '42302a46e63e0562951a8bd93fefc1d4833b9c1de14e0c883566b46c03562265'
   ],
   [
     'src/routes/welcome/+page.svelte',

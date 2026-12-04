@@ -1649,6 +1649,11 @@ test('amount denomination stays consistent across wallet surfaces', async ({ pag
   await page.getByRole('button', { name: 'Show transaction amount in BTC' }).click();
   await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('0.00008000');
   await page.getByRole('button', { name: 'Review payment' }).click();
+  const reviewedRecipient = page.locator('.form-card .review-recipient-row').first();
+  await expect(reviewedRecipient).toBeVisible();
+  expect((await reviewedRecipient.locator('button').innerText()).replace(/\s/g, '')).toBe(
+    'bcrt1qreceiver0000000000000000000000000000000'
+  );
   const reviewedAmount = page.locator('.review-amount .formatted-amount');
   await expect(reviewedAmount).toContainText('0.00008000 BTC');
   await expectAmountUnitsSeparated(page.locator('.form-card').first());
@@ -1764,13 +1769,21 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await page.getByLabel('Amount', { exact: true }).fill('10000');
   await page.getByRole('button', { name: 'Custom' }).click();
   await page.getByLabel('Custom fee rate').fill('1');
+  await expect(page.locator('.custom-fee-input')).toContainText('sat/vB');
+  expect(
+    await page.getByLabel('Custom fee rate').evaluate((input) => input.closest('button'))
+  ).toBe(null);
   await page.getByRole('button', { name: 'Review payment' }).click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
   await page.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
   await page.getByRole('button', { name: /Sign & broadcast/ }).click();
+  const broadcastNotice = page.locator('.toast').filter({ hasText: 'Transaction broadcast' });
+  await expect(broadcastNotice).toHaveCount(1);
   await page.getByRole('link', { name: 'View transaction' }).click();
 
   await page.locator('.tx-row').filter({ hasText: 'RBF target fixture' }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Transaction details' })).toBeVisible();
+  await expect(broadcastNotice).toHaveCount(0);
   const rbfLink = page.getByRole('link', { name: 'Increase fee (RBF)' });
   await rbfLink.evaluate((link) => {
     const href = link.getAttribute('href');
@@ -1781,7 +1794,7 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await expect(page.locator('.send-signers')).not.toHaveClass(/loading/);
   await expect(page.locator('.send-signers')).toContainText('Groot app');
   await expect(page.getByRole('heading', { name: 'Speed up transaction' })).toBeVisible();
-  await expect(page.getByText('You will spend this much more', { exact: true })).toBeVisible();
+  await expect(page.getByText('Additional fee', { exact: true })).toBeVisible();
   await expect(page.getByText('Your payment amount and recipient will not change.')).toBeVisible();
   await expect(page.getByText('Original fee rate', { exact: true })).toBeHidden();
   await expect(page.getByLabel('Custom acceleration fee rate')).toBeHidden();
@@ -1806,7 +1819,7 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await totalFee.click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
   const review = page.locator('.acceleration-review-summary');
-  await expect(review).toContainText('Speed-up cost');
+  await expect(review).toContainText('Additional fee');
   await expect(review).toContainText('The payment amount stays the same.');
   await expect(review).not.toContainText('sat/vB');
   await expect(page.getByText('Original fee rate', { exact: true })).toBeHidden();
@@ -1888,10 +1901,11 @@ test('pending incoming transaction opens CPFP review without offering sender-sid
   await page.goto('/activity');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
   await expect(page.getByRole('link', { name: 'Increase fee (RBF)' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await expect(page).toHaveURL(/accelerate=cpfp/);
   await expect(page.getByRole('heading', { name: 'Speed up transaction' })).toBeVisible();
-  await expect(page.getByText('You will spend this much more')).toBeVisible();
+  await expect(page.getByText('Additional fee', { exact: true })).toBeVisible();
   await page.locator('.acceleration-more-details summary').click();
   const rate = page.getByLabel('Custom acceleration fee rate');
   await expect(rate).toBeVisible();
@@ -1909,16 +1923,23 @@ test('CPFP success identifies the additional fee instead of a zero-sat payment',
 }) => {
   await page.goto('/activity');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
+  await expect(page.locator('.review-amount')).toContainText('Additional fee');
+  await expect(page.locator('.review-amount .formatted-amount')).toContainText('1,270 sats');
+  await expect(page.locator('.acceleration-review-summary')).toContainText('Additional fee');
   await page.getByRole('button', { name: 'Continue to sign' }).click();
+  await expect(page.getByRole('button', { name: 'Sign & broadcast fee increase' })).toBeVisible();
+  await expect(page.locator('.signed-transaction-review .review-recipient-row')).toBeVisible();
   await page.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
   await page.getByRole('button', { name: /Sign & broadcast/ }).click();
 
   await expect(page.getByRole('heading', { name: 'Transaction accelerated' })).toBeVisible();
   await expect(page.locator('.success-state')).toContainText(
-    'The additional fee was accepted. Your payment is waiting for confirmation.'
+    'The additional fee was accepted. Confirmation is pending.'
   );
+  await expect(page.locator('.success-fee-label')).toHaveText('Additional fee');
   await expect(page.locator('.success-state .success-amount')).not.toHaveText('0 sats');
   await expect(page.getByText('0 sats was broadcast to the Bitcoin network.')).toHaveCount(0);
 });
@@ -2223,7 +2244,7 @@ test('overview counts a pending CPFP self-spend fee exactly once', async ({ page
   await expect(acceleration).toContainText('−110 sats');
   await acceleration.click();
   await expect(page.getByRole('link', { name: 'Increase fee (RBF)' })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Spend output (CPFP)' })).toBeVisible();
+  await expect(page.getByText('Speed up confirmation', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true
   );
@@ -2501,6 +2522,52 @@ test('discreet mode hides coin labels and amounts without leaking them through c
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Reuse Savings' })).toHaveCount(
     0
   );
+});
+
+test('payment review shows the full destination, with an explicit discreet-mode reveal', async ({
+  page
+}) => {
+  const recipient = 'bcrt1qreceiver0000000000000000000000000000000';
+  await page.addInitScript(() => {
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          copied = value;
+        },
+        readText: async () => copied
+      }
+    });
+  });
+  await page.goto('/send');
+  await page.getByLabel('Bitcoin address').fill(recipient);
+  await page.getByLabel('Payment label').fill('Review fixture');
+  await page.getByRole('button', { name: 'Continue to amount' }).click();
+  await page.getByLabel('Amount', { exact: true }).fill('10000');
+  await page.getByRole('button', { name: 'Review payment' }).click();
+
+  const reviewAddress = page.locator('.review-recipient-row .review-recipient-address').first();
+  expect((await reviewAddress.innerText()).replace(/\s/g, '')).toBe(recipient);
+  await expect(reviewAddress).toHaveAttribute(
+    'aria-label',
+    `View complete recipient address: ${recipient}`
+  );
+  await page.evaluate(async () => {
+    const modulePath = '/src/lib/privacy.ts';
+    const { setDiscreetMode } = await import(modulePath);
+    setDiscreetMode(true);
+  });
+  await expect(reviewAddress).toHaveAttribute('aria-label', 'View complete recipient address');
+  await expect(reviewAddress).toContainText('…');
+  await expect(reviewAddress).not.toContainText(recipient);
+  await reviewAddress.click();
+  const addressDialog = page.getByRole('dialog', { name: 'Recipient address' });
+  expect(
+    (await addressDialog.locator('.readable-address-groups > span').allTextContents()).join('')
+  ).toBe(recipient);
+  await addressDialog.getByRole('button', { name: 'Copy exact address' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(recipient);
 });
 
 test('page headers stay concise and Coins summary amounts toggle denomination', async ({
@@ -2920,7 +2987,8 @@ test('fee estimate failure never invents a send rate and preserves the custom pa
 test('fee estimate failure preserves explicit CPFP acceleration', async ({ page }) => {
   await page.goto('/activity?fixture-fee-estimates-unavailable=1');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await expect(page.getByRole('heading', { name: 'Enter a custom fee rate' })).toBeVisible();
   await expect(page.getByText(/will not invent one/)).toBeVisible();
   const review = page.getByRole('button', { name: 'Continue to sign' });

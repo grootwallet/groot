@@ -732,7 +732,7 @@
               ? 'Phone signer'
               : coordination?.role === 'desktop_coordinator'
                 ? 'Desktop coordinator'
-                : 'Watch-only wallet'
+                : 'Multisig wallet'
           )}
         </p>
       </div>

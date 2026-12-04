@@ -54,6 +54,8 @@ All devices use the same comparison and derivation rows. **Select to identify** 
 
 `recipient or parsed QR → amount/labels → eligible coins + fee → native persisted PSBT → authoritative review → software credential OR verified hardware/file signatures → final validation → broadcast → durable result`
 
+Final approval shows the complete destination for comparison in normal mode, plus the native-reviewed amount, fee and total. Discreet mode keeps the destination hidden until explicit reveal. CPFP names its additional fee in review, authorization and result; it does not describe a fee-paying action as a zero-cost send.
+
 Recipient/label intent is persisted to the explicitly targeted wallet before advancing to amount. While saving, the intent fields and duplicate submission are disabled. Failure keeps the same intent with an inline result and toast; retry remains available. Draft reads/clears also carry the captured UUID and native queued context. Discard in flight suppresses teardown autosave, and stale route/wallet results never navigate or announce success.
 
 Unknown required payment parameters and unsupported Payjoin requests fail without conventional-payment fallback. Frozen coins remain ineligible. Hardware approval and imported signatures cannot replace the transaction or its intended outputs.

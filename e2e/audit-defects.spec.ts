@@ -135,6 +135,7 @@ test('UR scanner translates live counts and its bounded frame-limit failure', as
       throw new WalletError('qr_incomplete', 'More frames are required');
     };
   });
+  await page.getByText('Other ways to sign', { exact: true }).click();
   await page.getByRole('button', { name: 'Scan signed QR', exact: true }).click();
   await page.getByRole('button', { name: 'Allow camera', exact: true }).click();
   await expect

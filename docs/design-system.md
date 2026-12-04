@@ -15,6 +15,8 @@ The ordered imports in `src/app.css` load global foundations from `src/lib/style
 
 Shared radii: controls 10px, inset surfaces 12px, major panels 20px. Joined settings/list rows remain one container. Pills are status/policy chips, not general cards.
 
+Separate warnings, actions and list sections with at least 16px of vertical space at both widths. Only rows deliberately joined into one container share an edge; use a divider to show the grouping.
+
 Motion clarifies transitions and never delays wallet authority. Respect reduced motion. Loading buttons retain visible text and `aria-busy`; skeletons match destination shape, never show fabricated zero results. Tooltips use the existing portal and stay within the viewport.
 
 ## CSS ownership

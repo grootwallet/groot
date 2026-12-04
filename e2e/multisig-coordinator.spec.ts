@@ -355,7 +355,7 @@ test('multisig RBF keeps a safe replacement-specific default when estimates are 
   );
 
   await expect(page.getByRole('heading', { name: 'Speed up transaction' })).toBeVisible();
-  await expect(page.getByText('You will spend this much more', { exact: true })).toBeVisible();
+  await expect(page.getByText('Additional fee', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Custom acceleration fee rate')).toBeHidden();
   const review = page.getByRole('button', { name: 'Continue to sign' });
   await expect(review).toBeEnabled();
@@ -450,6 +450,7 @@ test('confirmed RBF proposal keeps its review until explicitly discarded', async
     );
     await page.getByRole('button', { name: 'Continue to sign', exact: true }).click();
     if (route.includes('multisig')) {
+      await page.locator('.signing-methods summary').click();
       await page.getByRole('button', { name: 'Import signed PSBT', exact: true }).click();
     } else {
       await page.getByRole('button', { name: 'Continue to sign', exact: true }).click();
@@ -535,6 +536,9 @@ test('keeps multisig PSBT actions inside the review card', async ({ page }) => {
   await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('50000');
   await page.getByRole('button', { name: 'Review payment' }).click();
 
+  await expect(page.getByRole('button', { name: 'Sign with device' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show unsigned QR' })).toBeHidden();
+  await page.locator('.signing-methods summary').click();
   const psbtActions = page.locator('.psbt-actions');
   const psbtActionBounds = await psbtActions.boundingBox();
   expect(psbtActionBounds).toBeTruthy();
@@ -681,6 +685,9 @@ test('spends end-to-end from the ready-made demo wallet', async ({ page }) => {
   await page.getByLabel('Amount', { exact: true }).fill('50000');
   await page.getByRole('button', { name: 'Review payment' }).click();
   const transactionReview = page.getByRole('region', { name: 'Transaction review' });
+  expect(
+    (await transactionReview.locator('.review-recipient-row button').innerText()).replace(/\s/g, '')
+  ).toBe('bcrt1qdummy00085n8k2r7v4cx9s6jlawephgzuqf5t8ul');
   await expect(transactionReview.getByLabel('Assigned labels')).toContainText('Test purchase');
   await expect(page.getByRole('button', { name: '2 more signatures required' })).toBeDisabled();
   await expect(page.getByText('Fee rate', { exact: true })).toBeHidden();
@@ -696,6 +703,9 @@ test('spends end-to-end from the ready-made demo wallet', async ({ page }) => {
     })
   ).toHaveCount(0);
   await addressDialog.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('button', { name: 'Sign with device' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show unsigned QR' })).toBeHidden();
+  await page.locator('.signing-methods summary').click();
   const psbtDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Save PSBT' }).click();
   const downloadedPsbt = await psbtDownload;

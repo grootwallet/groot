@@ -59,14 +59,14 @@
       </div>{/if}
   </aside>{/if}
 {#if proposal.acceleration}<aside class="acceleration-review-summary">
-    <span>{translate($locale, 'Speed-up cost')}</span>
+    <span>{translate($locale, 'Additional fee')}</span>
     <Amount value={proposal.acceleration.incrementalFee} interactive={interactiveAmounts} />
     <small
       >{translate(
         $locale,
         proposal.acceleration.method === 'rbf'
           ? 'The payment amount stays the same.'
-          : 'The child fee helps both transactions confirm together.'
+          : 'This extra fee may help the payment confirm sooner.'
       )}</small
     >
   </aside>{/if}

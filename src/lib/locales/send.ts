@@ -747,17 +747,9 @@ export const sendCopy = {
     fr: 'Confirmez les frais supplémentaires, puis continuez pour signer.',
     es: 'Confirma la comisión adicional y continúa para firmar.'
   },
-  'You will spend this much more': {
-    fr: 'Vous dépenserez ce montant en plus',
-    es: 'Gastarás este importe adicional'
-  },
   'Your payment amount and recipient will not change.': {
     fr: 'Le montant de votre paiement et le destinataire ne changeront pas.',
     es: 'El importe del pago y el destinatario no cambiarán.'
-  },
-  'This child fee helps the parent and child confirm together.': {
-    fr: 'Ces frais de l’enfant aident le parent et l’enfant à être confirmés ensemble.',
-    es: 'Esta comisión de la transacción hija ayuda a confirmar juntas ambas transacciones.'
   },
   'Change fee rate': {
     fr: 'Modifier le taux de frais',
@@ -799,19 +791,34 @@ export const sendCopy = {
     es: 'Nueva tasa de comisión del paquete'
   },
   'Additional fee': { fr: 'Frais supplémentaires', es: 'Comisión adicional' },
+  'Sign & broadcast fee increase': {
+    fr: 'Signer et diffuser la hausse des frais',
+    es: 'Firmar y difundir el aumento de comisión'
+  },
+  'This extra fee may help the payment confirm sooner.': {
+    fr: 'Ces frais supplémentaires peuvent aider le paiement à être confirmé plus tôt.',
+    es: 'Esta comisión adicional puede ayudar a que el pago se confirme antes.'
+  },
+  'Other ways to sign': {
+    fr: 'Autres façons de signer',
+    es: 'Otras formas de firmar'
+  },
+  'Sign on another device with a QR or file.': {
+    fr: 'Signez sur un autre appareil avec un QR ou un fichier.',
+    es: 'Firma en otro dispositivo con un QR o un archivo.'
+  },
+  'Direct USB signing is unavailable for this wallet policy.': {
+    fr: 'La signature USB directe est indisponible pour cette politique de portefeuille.',
+    es: 'La firma USB directa no está disponible para esta política de cartera.'
+  },
   'Effective fee rate': { fr: 'Taux de frais effectif', es: 'Tasa de comisión efectiva' },
   'Minimum {rate} sat/vB': {
     fr: 'Minimum {rate} sat/vB',
     es: 'Mínimo {rate} sat/vB'
   },
-  'Speed-up cost': { fr: 'Coût de l’accélération', es: 'Coste de aceleración' },
   'The payment amount stays the same.': {
     fr: 'Le montant du paiement reste inchangé.',
     es: 'El importe del pago no cambia.'
-  },
-  'The child fee helps both transactions confirm together.': {
-    fr: 'Les frais de l’enfant aident les deux transactions à être confirmées ensemble.',
-    es: 'La comisión de la transacción hija ayuda a confirmar juntas ambas transacciones.'
   },
   'Transaction accelerated': {
     fr: 'Transaction accélérée',
@@ -821,9 +828,9 @@ export const sendCopy = {
     fr: 'Transaction accélérée.',
     es: 'Transacción acelerada.'
   },
-  'The additional fee was accepted. Your payment is waiting for confirmation.': {
-    fr: 'Les frais supplémentaires ont été acceptés. Votre paiement attend sa confirmation.',
-    es: 'La comisión adicional fue aceptada. Tu pago está esperando confirmación.'
+  'The additional fee was accepted. Confirmation is pending.': {
+    fr: 'Les frais supplémentaires ont été acceptés. La confirmation est en attente.',
+    es: 'La comisión adicional fue aceptada. La confirmación está pendiente.'
   },
   'The higher fee was accepted. Your payment amount and recipient stayed the same.': {
     fr: 'Les frais plus élevés ont été acceptés. Le montant du paiement et le destinataire sont restés inchangés.',
