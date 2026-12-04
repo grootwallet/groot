@@ -92,7 +92,7 @@ tauri-plugin-dialog = { version = "=2.7.2", optional = true }
 tauri-plugin-opener = { version = "=2.5.4", optional = true }
 url = { version = "=2.5.9", optional = true }
 # ADR 0086: strict raw Ed25519 update-manifest verification; no runtime signing.
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"], optional = true }
+ed25519-dalek = { version = "=3.0.0", default-features = false, optional = true }
 semver = { version = "=1.0.28", optional = true }
 # Enables the platform-native TLS verifier for the already-transitive, pinned
 # minreq transport. ADR 0020 records why the legacy rustls backend is forbidden.

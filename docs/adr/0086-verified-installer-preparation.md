@@ -18,6 +18,8 @@ Downloads use randomly named private cache stages and create-new files. Cancella
 
 ## Supply-chain review
 
+The dependency selection below is historical and superseded by ADR 0127; the signed-manifest verification design remains in force.
+
 Add exact `ed25519-dalek` 2.2.0 with default features disabled and only `std`, plus already-locked `semver` 1.0.28. The verifier uses `verify_strict` and rejects weak keys. Dalek has `build = false`, no network/install hooks, BSD-3-Clause terms and safe verifier code. Its new locked graph contains curve25519-dalek 4.1.3, derive 0.1.1, signature 2.2.0, ed25519 2.2.3, const-oid 0.9.6, der 0.7.10, pkcs8 0.10.2, spki 0.7.3 and fiat-crypto 0.2.9; existing dependency versions/checksums are preserved. The macOS serial curve backend build script only selects target/compiler configuration and runs the existing rustc-version probe; it downloads/executes no external payload. The x64 SIMD derive macro still requires inspection on the target runner before distribution. No hazmat, batch verification, private-key persistence or production signing API is used. Native unit fixtures exercise signatures, substitution, bounds, cancellation and full staged preparation. The new orchestration module is explicitly classified in the existing coverage harness.
 
 ## Compatibility and evidence

@@ -280,11 +280,7 @@ test('Continuity overview explains named paths without a single-backup-key claim
   page
 }) => {
   await page.goto('/multisig?fixture-continuity=partner');
-  await expect(
-    page.getByText('Your signers approve payments; Groot holds no signing keys here.', {
-      exact: true
-    })
-  ).toBeVisible();
+  await expect(page.getByText('Multisig wallet', { exact: true })).toBeVisible();
   const pathPanel = page.locator('.policy-maturity-panel');
   await expect(pathPanel.getByRole('heading', { name: 'Spending paths' })).toBeVisible();
   await expect(

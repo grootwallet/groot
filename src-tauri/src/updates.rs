@@ -562,6 +562,29 @@ mod tests {
         (body, signature, signing.verifying_key())
     }
     #[test]
+    fn rfc8032_signature_verifies_and_rejects_changed_bytes() {
+        // RFC 8032 section 7.1, test 2: signed outside this crate and toolchain.
+        let key = key_from_hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+            .unwrap();
+        let encoded = concat!(
+            "92a009a9f0d4cab8720e820b5f642540",
+            "a2b27b5416503f8fb3762223ebdb69da",
+            "085ac1e43e15996e458f3613d0f11d8c",
+            "387b2eaeb4302aeeb00d291612bb0c00"
+        );
+        let mut bytes = [0_u8; 64];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&encoded[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        let signature = Signature::from_slice(&bytes).unwrap();
+        assert!(key.verify_strict(&[0x72], &signature).is_ok());
+        assert!(key.verify_strict(&[0x73], &signature).is_err());
+        bytes[0] ^= 1;
+        assert!(key
+            .verify_strict(&[0x72], &Signature::from_slice(&bytes).unwrap())
+            .is_err());
+    }
+    #[test]
     fn versions_do_not_notify_for_same_older_or_prerelease_and_compare_numerically() {
         assert!(!newer("v0.5.1", "5.2.0-rc03").unwrap());
         // ADR 0107 restores the intended lineage without allowing signed

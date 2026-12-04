@@ -41,10 +41,10 @@ const internalTextOverrides = new Map([
     '9ba605403d04b3cb8a9fc27b51d460b4d02b319d6cdb1d101d17d96e230cde95'
   ],
   ['package.json', '4c46cc7021c78a0995a8e4859653a045ecdc862cf62c8c28261ccbdbc0827b06'],
-  ['src-tauri/Cargo.toml', 'bdcfc79af63d6394091657975dead49424f0834cadfcee3e27dd3e999ab357c1'],
+  ['src-tauri/Cargo.toml', 'fffb4f37fe3a3f15fe73aa7ca39705f00eb3cd00b0ab01dbbd0e63d96ba02cce'],
   ['src-tauri/tauri.conf.json', 'dcfc61fef779c1a0df714a95c843b9dc42276381bbe066ef9a1c72266c38c56f'],
   ['src-tauri/src/lib.rs', '85d8b924f5ce4ab2ce0790cf114b677951c09069dacb377e17996732c0617713'],
-  ['src-tauri/src/updates.rs', '8aae1d632077bd2bc92a0ee36be238e4a1dad563c36864ef670fca4d7034f0b8'],
+  ['src-tauri/src/updates.rs', '04692037764e0f3e6b9aa59ad040224f7f8d25cc44c398975aff62535a049a12'],
   ['src/lib/config.ts', '1ebffa3adca16010cf2868ca1fbd2d3e5385b9e67927293e6683326d049f5f69'],
   ['src-tauri/build.rs', '2386657b635e5e6740db2f92f3079d37a408f84748f33fc1b637805484773eab'],
   [
