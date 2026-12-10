@@ -1,7 +1,5 @@
 # ADR 0032: Compact-filter certification boundary
 
-Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
-
 ## Status
 
 Accepted as a clarification of ADR 0031. It does not enable mainnet or replace Kyoto.
@@ -32,3 +30,5 @@ Groot has deterministic evidence for its fail-closed integration boundary, funde
 Groot-owned development, test, and release output remains free of the dependency's direct debug prints, but physical Signet, Testnet4, real-Tor, desktop, iOS, and Android privacy/lifecycle evidence remains external. The loopback SOCKS5 fixture proves exact numeric-peer routing, visible proxy failure, no direct connection, and no wallet mutation; it is not a network-level DNS-capture or stream-isolation certification. One reachable peer remains an explicitly degraded trust/privacy condition, and requesting a matching full block can reveal interest in a height.
 
 References: #7 and ADR 0031.
+
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions above remain recorded.

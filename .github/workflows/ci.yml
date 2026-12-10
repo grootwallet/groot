@@ -27,6 +27,13 @@ jobs:
         with:
           node-version: 24.19.0
           cache: pnpm
+      - name: Preserve accepted ADR history
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/quality/check-adr-history.mjs --base "$BASE_SHA"
       - name: Install CI tools
         run: |
           sudo apt-get update
@@ -180,6 +187,10 @@ jobs:
       - run: cargo fmt --check
         if: matrix.lane == 'checks'
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        if: matrix.lane == 'checks'
+      - run: cargo clippy --locked --lib --bins --all-features -- -D warnings -D clippy::unwrap_used
+        if: matrix.lane == 'checks'
+      - run: node ../scripts/quality/check-rust-production-panics.mjs
         if: matrix.lane == 'checks'
       - name: Rust unit and integration tests (pyramid base and middle)
         if: matrix.lane == 'test'

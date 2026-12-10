@@ -36,10 +36,6 @@ if search_without_tauri_adapter "invoke[[:space:]]*\("; then
   fail "Tauri invoke is allowed only in src/lib/wallet/tauri.ts"
 fi
 
-if search "fetch[[:space:]]*\(" src/routes src/lib/components; then
-  fail "network calls belong behind WalletPort or a dedicated adapter"
-fi
-
 if search "console\.(log|debug|info|warn|error)" src src-tauri/src; then
   fail "wallet code must not add unreviewed console logging"
 fi
@@ -58,5 +54,10 @@ case "$(uname -s)" in
       fail "narrow Core gateway boundary tests failed"
     ;;
 esac
+
+node --test scripts/quality/check-source-boundaries.test.mjs ||
+  fail "source boundary regression tests failed"
+node scripts/quality/check-source-boundaries.mjs ||
+  fail "source import or network boundary failed"
 
 echo "Architecture boundaries: clean."

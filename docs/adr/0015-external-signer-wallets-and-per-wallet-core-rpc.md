@@ -6,8 +6,6 @@ Accepted for regtest; the TLS-backend portion is superseded by ADR 0020. Physica
 
 The device-bound secure-storage clause is superseded by ADR 0037. Per-wallet encryption, session lifetime, and RPC transport requirements remain in force.
 
-ADR 0125 additionally permits native automatic authentication for the standard local Testnet4 node on macOS desktop. Other authentication and Mainnet restrictions remain in force.
-
 ## Decision
 
 An externally signed single-key wallet is a first-class `watch_only` wallet profile containing canonical, public-only BIP84 descriptors. V1 fixes the test-chain account path to `m/84'/1'/0'`. USB HWI, file, manual, and QR-text imports normalize to the same label, master fingerprint, account tpub, path, and optional device type before wallet creation.
@@ -26,3 +24,5 @@ Each wallet may select a local or remote Bitcoin Core RPC endpoint. Local endpoi
 - Passport Core uses QR/microSD because its USB-C port is power-only. Passport Prime cable signing is not claimed until a documented compatible protocol is integrated and certified.
 - Animated UR capture and camera scanning remain a separate UI transport; descriptor text and bounded files are supported now.
 - Mainnet remains compile-time disabled.
+
+ADR 0125 additionally permits native automatic authentication for the standard local Testnet4 node on macOS desktop. Other authentication and Mainnet restrictions remain in force.

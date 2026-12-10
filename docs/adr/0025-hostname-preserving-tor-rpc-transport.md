@@ -1,7 +1,5 @@
 # ADR 0025: Hostname-preserving Tor RPC transport
 
-Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions below remain recorded.
-
 - Status: Accepted for test networks; supersedes the Tor transport portion of ADR 0016; mainnet remains blocked
 - Date: 2026-08-11
 
@@ -21,3 +19,5 @@ Direct HTTPS remains on the platform-native certificate verifier recorded by ADR
 - A local failure matrix proves explicit wrong-authentication, direct-transport timeout, TLS-handshake, and wrong-chain errors. A repeated-request stress test exercises the bounded loopback path, a response-framing regression proves a complete declared body returns while the server deliberately keeps the socket open, plaintext non-loopback endpoints fail closed inside the transport, and an opt-in ignored test exercises the exact socket client against an explicitly supplied disposable local Core cookie. Real certificate hostname/expiry/revocation behavior and network-level DNS observation still require the release endpoint rehearsal.
 - HTTP over onion remains acceptable because Tor authenticates the onion service and protects the tunnel. Clearnet remote Core remains HTTPS-only.
 - Mainnet remains disabled under ADR 0012 and the release checklist.
+
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions above remain recorded.

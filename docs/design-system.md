@@ -1,88 +1,39 @@
 # Design system
 
-## Rules
+This page records visual and interaction decisions. `src/app.css`, `src/lib/styles/` and existing components own tokens, dimensions, selectors and implementations. [Brand identity](brand-identity.md) owns the wordmark and type decision; [product behavior](product-spec.md) owns wallet rules.
 
-- Compose existing UI from `src/lib/components/`. Device differences are content/actions, not bespoke fonts, cards, badges or identifier views. Before creating a new reusable component or font style, explain the verified gap and obtain the owner's approval.
-- One primary action per state. Use plain, short, action-led copy; state a security consequence once. Put optional protocol detail behind disclosure.
-- Durable page/dialog result plus toast. Empty, loading, offline, invalid and retry states are first-class; no artificial delay after a read completes.
-- Rust owns financial and security facts. UI must not infer transaction ownership, signer identity, policy readiness or derivation.
+## Hierarchy and spacing
 
-## Foundations
+Give each state one primary action. Use short, action-led copy; state a security consequence once and put optional protocol detail behind disclosure. A page has one clear title, without repeated eyebrows or subtitles. Wallet Settings names the selected wallet.
 
-Use locally bundled Source Sans 3, system sans fallback, and existing monospace for identifiers. No external fonts. Primary UI text is 13–16px; supporting text uses `--font-size-meta` (13px). 12px is limited to compact tags/technical identifiers; smaller text is print or nonessential notation.
+Separate warnings, actions and list sections with at least 16px of vertical space at desktop and mobile widths. Rows deliberately joined in one container may share an edge when a divider makes their grouping clear. Essential text is at least 13px; 12px is reserved for compact tags and technical identifiers, with smaller text limited to print or nonessential notation. Do not use a status pill as a general card or amber as a general accent: blue indicates action/current selection, amber attention, and red error/destruction. Neutral surfaces stay opaque. Motion may clarify a change but must never delay wallet authority; respect reduced motion.
 
-The ordered imports in `src/app.css` load global foundations from `src/lib/styles/`. Those foundations own light/dark color, spacing and shared surfaces. Use semantic `--panel`, `--surface-control`, `--surface-inset`, `--surface-icon` and status tokens. Do not hard-code dark neutral surfaces or introduce arbitrary fonts/sizes. Blue marks action/current selection; amber marks attention; red marks error/destruction. Neutral surfaces stay opaque.
+Keep a durable result in the page or dialog as well as a toast. Empty, loading, offline, invalid and retry states need explicit content. A completed read should not wait for an artificial animation. Loading controls retain their text; skeletons resemble the destination and never imply a fabricated zero balance.
 
-Shared radii: controls 10px, inset surfaces 12px, major panels 20px. Joined settings/list rows remain one container. Pills are status/policy chips, not general cards.
+Review both themes at desktop 1180×780 and mobile 390×844, including translated copy, safe areas, keyboard clearance, long identifiers and overflow. Dialogs must stay inside the usable viewport, scroll their body, and keep actions reachable. Hardware-signing dialogs lead near the top on desktop; ordinary dialogs center; mobile uses the established bottom sheet. Long tables and raw JSON scroll inside their container rather than widening the page.
 
-Separate warnings, actions and list sections with at least 16px of vertical space at both widths. Only rows deliberately joined into one container share an edge; use a divider to show the grouping.
+## Reuse and exceptions
 
-Motion clarifies transitions and never delays wallet authority. Respect reduced motion. Loading buttons retain visible text and `aria-busy`; skeletons match destination shape, never show fabricated zero results. Tooltips use the existing portal and stay within the viewport.
+Compose the established components for forms, notices, address comparison, policy review, labels, identifiers and hardware progress. Routes arrange a page; components own their control appearance and interaction. A shared style or component should solve a recurring need, not one route's preference. A visual refactor must compare the compiled result, especially portals, print views, conditional styles and the mobile keyboard state.
 
-## CSS ownership
+Discovery **Select to identify** is amber because discovery does not prove policy membership. Saved policy, health and address evidence shows its date; a fresh identity check is still needed for the next protected action. Policy first-address registration uses the same address detail pattern as Receive. Group displayed addresses and xpubs for reading, but copy the exact unspaced value. Descriptor display and export use one receive/change multipath value.
 
-Keep private markup, state and responsive rules in the existing component or route's `<style>`. Routes own page arrangement; reusable components own their controls. Use ordinary scoped selectors for new private rules and semantic tokens for colors. Do not add a CSS framework or new styling dependency.
+Receive quorum failure presents a clear warning and a prominent path to Policy. A declined scan opens node connection directly. Delete acknowledgement uses the literal DELETE instruction. Unavailable creation options keep their explanation and say **Coming soon**. These exceptions should retain the same visual language as ordinary flows.
 
-The preservation pass uses `:global(.name):where(.name)` for moved selectors: Svelte puts its scope hash inside `:where`, keeping the original selector weight while requiring the local owner. A descendant `:global(...)` stays constrained by that local root and can reach existing snippets, icons or child components. Keep this compatibility spelling when moving existing rules; simplify only with fresh visual comparison. A few private rules intentionally use normal scoped priority to retain their precedence over shared control/page defaults after extraction.
+The desktop candidate retains the earlier mobile shell, wallet switcher and overview presentation under [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md). The newer floating navigation and compact actions stay on `codex/mobile-pairing`. Existing mobile setup keeps controls below status-bar and landscape safe areas; scrolling and recovery actions stay clear of the keyboard, navigation and error notices. Build information belongs in Settings rather than a footer over onboarding actions. Mobile welcome shows one brand mark while network and settings remain visible.
 
-`src/lib/styles/README.md` lists the remaining shared contracts and exceptions. Keep their numbered import order. Global themes, reset, focus/reduced-motion rules, shared presentation patterns, animation names and public backup print layout remain global. Body portals retain scoped hashes; only their genuinely shared appearance is global. Do not blindly delete conditional, portal or print rules.
+## Amounts and privacy
 
-Source-contract tests resolve imports and component/route styles through `readUiStyles`; browser evidence verifies the compiled cascade. For preservation evidence run the opt-in matrix in `e2e/css-preservation.spec.ts` with separate `CSS_EVIDENCE_DIR` and `CSS_BASELINE_DIR` directories, then run the complete browser suite. See [CSS verification](https://github.com/grootwallet/groot/blob/8a64ea1575567a09c718009c8d4fe47a5d17f342/docs/testing/css-refactoring-5.3.md).
+Use integer satoshis and locale-aware display; tabular numerals keep amounts steady as they change. Overview balance and established amount entry controls can switch BTC/sats; other amounts follow the user's preference. Show fee provenance once. Rust supplies transaction ownership, signer readiness, change, balances, maturity and fees; presentation does not infer them.
 
-## Layout
-
-Desktop: 224px rail and centered content. Mobile: four navigation destinations, plus Policy for multisig. Review safe-area spacing and keyboard-safe actions at **1180×780** and **390×844** in both themes, including translated copy. Page content must not overflow horizontally; long tables/raw JSON scroll within their container.
-
-Retained phone pairing and staged-key recovery use the existing Button large variant (46px) and PasswordField large variant (44px input and visibility toggle). PasswordField defaults remain unchanged elsewhere; its private sizing belongs to the component, never route overrides of its internal selectors. Both variants retain normal credential binding, reveal controls and disabled states.
-
-Dialogs cover the usable window including desktop title-bar overlap, keep visible viewport padding and scroll their body. Hardware-signing dialogs are top-weighted on desktop; other dialogs center. Mobile uses the existing bottom sheet. Action grids respond to their card width without word fragmentation.
-
-One primary page title; no repetitive eyebrow/subtitle. Wallet Settings names the wallet. Build identity uses the existing shared copy control in rail, setup and Settings and must not cover actions.
-
-## Reuse by task
-
-| Task                       | Existing pattern                                                                         |
-| -------------------------- | ---------------------------------------------------------------------------------------- |
-| Forms and consent          | Modal, PasswordField, Button and existing labelled inputs, existing `modal-form` spacing |
-| Warning/error              | WarningNotice; durable message, danger/warning tone, optional action/insight             |
-| Hardware progress          | Shared hardware action panel with device instruction and accessible status               |
-| Policy review              | SignerPolicyReview, shared signer lists and InstructionCard                              |
-| Address comparison/details | HardwareAddressComparison, ReadableAddress, existing derivation disclosure               |
-| Long identifier            | Existing grouped identifier detail; preserve identifying ends and exact copy             |
-| Date evidence              | LocalTimestamp; show date/time, not just “verified”                                      |
-| Labels                     | Shared one-to-five token editor, suggestions and Tab commit                              |
-| Insight                    | Existing portal tooltip and blue disclosure/chevron                                      |
-
-Policy first-address registration uses the same address-detail component as Receive for every device. Addresses/xpubs group four characters with a short final remainder; copied values stay unspaced. Descriptor display/copy/export uses one receive/change multipath value.
-
-Discovery **Select to identify** is amber. It does not mean verified membership. Saved policy/health/address evidence is dated; fresh identity proof remains necessary. Unavailable creation cards keep their description and display **Coming soon**, matching Assisted recovery.
-
-Receive quorum failure shows WarningNotice and a prominent blue outlined InstructionCard with Open Policy. Delete acknowledgements follow DELETE with standard spacing. Scan decline opens node connection directly. These are shared patterns, not route-local replacements.
-
-## Amounts, labels and privacy
-
-Use integer sats and locale-aware formatting; tabular numerals prevent jitter. Overview balance and established amount-field/unit controls toggle BTC/sats. Other amounts follow the preference. One shared fee selector presents provenance once.
-
-Permanent label assignments are immutable. Present known/mixed/unknown provenance and reuse explicitly. Self-transfer and consolidating values come from Rust. Discreet mode hides private values/actions without changing history. Recovery words remain native and never get a UI clipboard action.
+Permanent label assignments remain immutable. Show known, mixed and unknown label provenance and intentional reuse clearly. Discreet mode conceals private values and actions without rewriting history. Recovery words stay in native handling and have no webview clipboard action. A fingerprint or public backup must never be presented as spending authority.
 
 ## Language and accessibility
 
-Say **bitcoin** for the asset, **Bitcoin** for the network, **wallet** for the tracked account, **hardware signer** for the device, and **signer**, not cosigner. Say “2 of 3 signatures,” not quorum. Reserve wallet passphrase for software/BIP39 and app PIN for hardware/multisig local protection. Neither a fingerprint nor public backup can spend.
+Say **bitcoin** for the asset, **Bitcoin** for the network, **wallet** for the tracked account, **hardware signer** for a device, and **signer** rather than cosigner. Say “2 of 3 signatures,” not quorum. Distinguish a software wallet passphrase from a hardware/multisig app PIN. Localize product copy and accessible names in EN/FR/ES; leave user names, labels and protocol data untouched. Plurals follow each language.
 
-EN/FR/ES use the central catalog for product copy, errors, toasts and accessible names. Never translate user names, labels or protocol data. Plurals use locale grammar.
+Use semantic buttons and links, labelled fields, visible focus, readable disabled states and contained dialogs. Targets are at least 38px on desktop and 44px for touch. Normal text meets WCAG AA 4.5:1, with primary text aimed at 7:1. QR codes retain black/white contrast. Error notices use alert semantics and keep a reachable retry action; a toast alone does not carry failure. Notices align text left even in centered review panels.
 
-Use semantic buttons/links, labelled fields, visible focus and accessible dialog containment. Enabled actions use the hand cursor; disabled controls remain readable. Targets are at least 38px desktop/44px touch. Normal text meets WCAG AA 4.5:1; primary text targets 7:1. QR codes retain fixed black/white contrast.
+Use WarningNotice for actionable errors with danger tone and alert semantics; field borders, status badges and toasts keep their own distinct roles.
 
-Command on Apple platforms and Ctrl elsewhere use the existing Settings shortcut reference. Lock/navigation shortcuts do not fire during text entry/dialogs. Zoom keeps standard behavior there and persists within 80–140%.
-
-Native mobile full-screen setup reserves the top and landscape side safe areas before laying out its header. The mobile welcome home keeps the card's brand mark and omits the duplicate header lockup; network and settings remain visible, with 44-point touch targets. Native mobile uses a fixed viewport and prevents pinch zoom without blocking one-finger scrolling. Browser zoom and the desktop keyboard zoom described above remain available.
-
-Mobile signer routes compose the existing InstructionCard, Button, PasswordField, QR, address and warning controls. InstructionCard may omit its title when the flow supplies an existing heading inside; its surface and spacing stay owned by that component. Shared foundation CSS and the earlier scoped ownership remain intact.
-
-Native mobile setup keeps build information in Settings instead of a fixed footer over onboarding actions. Its content scroller starts below the status-bar safe area. Stacked sync and backup notices remain in document flow; only one missing-connection notice is shown.
-
-This desktop candidate restores the earlier mobile shell, wallet switcher and overview presentation under ADR 0124. The newer floating navigation and compact wallet-action design stay on `codex/mobile-pairing`. Existing controls retain safe-area and keyboard-safe clearance, 44px touch targets, credential clearing and stale-result guards. Desktop presentation and existing verified-balance requirements remain unchanged.
-
-Active operation and validation errors use WarningNotice with danger tone and alert semantics, including hardware enrollment, recovery, credential fields, settings and QR permission failures. LoadFailure composes the same notice and keeps its retry action. Do not introduce plain red paragraphs or route-local error cards. Invalid-field borders, historical diagnostic codes, status badges and toasts retain their own existing semantics.
-
-Reusable buttons reserve mobile scroll clearance above navigation and error toasts so retry and recovery actions remain reachable. Notices align text left even inside centered review panels; routes own any additional spacing around them.
+Keyboard shortcuts must yield to text entry and open dialogs. Preserve browser zoom and desktop keyboard zoom, with the app's 80–140% persisted range. Native mobile constrains pinch zoom while one-finger scrolling and system accessibility remain usable.

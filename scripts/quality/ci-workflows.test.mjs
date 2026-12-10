@@ -148,6 +148,25 @@ function ciValidationStep() {
   return steps[0];
 }
 
+test('CI preserves accepted ADR history against the event base', () => {
+  const steps = ci.jobs['frontend-checks'].steps;
+  const matches = steps.filter((step) =>
+    step.run?.includes('node scripts/quality/check-adr-history.mjs')
+  );
+  assert.equal(matches.length, 1, 'one executable ADR history step is required');
+  const step = matches[0];
+  assert.equal(
+    step.env?.BASE_SHA,
+    "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}"
+  );
+  assert.equal(
+    step.run.trim(),
+    'git fetch --no-tags --depth=1 origin "$BASE_SHA"\n' +
+      'node scripts/quality/check-adr-history.mjs --base "$BASE_SHA"'
+  );
+  assert.ok(steps.indexOf(step) < steps.indexOf(ciValidationStep()));
+});
+
 function checkCiValidationWorkflow({ eventName, ref, status = 0, selectorOutput }) {
   const directory = mkdtempSync(join(tmpdir(), 'groot-ci-context-'));
   const selected = join(directory, 'selected-script');
@@ -458,6 +477,11 @@ test('CI uses one full frontend coverage pass and keeps native obligations', () 
   for (const [command, lane] of [
     ['cargo fmt --check', 'checks'],
     ['cargo clippy --locked --all-targets --all-features -- -D warnings', 'checks'],
+    [
+      'cargo clippy --locked --lib --bins --all-features -- -D warnings -D clippy::unwrap_used',
+      'checks'
+    ],
+    ['node ../scripts/quality/check-rust-production-panics.mjs', 'checks'],
     ['cargo test --locked --all-targets --all-features', 'test'],
     ['cargo test --locked --doc --all-features', 'test'],
     ['cargo doc --locked --no-deps --all-features', 'checks'],
@@ -937,6 +961,20 @@ test('internal packages use structured release-stop validation and preserve Wind
   assert.match(
     runs(internal.jobs.package).join('\n'),
     /cargo test --locked --all-targets --all-features/
+  );
+  const nativeLintStep = steps.find((step) => step.name === 'Validate Rust on the native host');
+  assert.ok(nativeLintStep);
+  assert.match(
+    nativeLintStep.run,
+    /cargo clippy --locked --all-targets --all-features -- -D warnings/
+  );
+  assert.match(
+    nativeLintStep.run,
+    /cargo clippy --locked --lib --bins --all-features -- -D warnings -D clippy::unwrap_used/
+  );
+  assert.match(
+    nativeLintStep.run,
+    /node \.\.\/scripts\/quality\/check-rust-production-panics\.mjs/
   );
   assert.equal(steps.filter((step) => step.uses?.startsWith('Swatinem/rust-cache@')).length, 1);
   const testnetConfig = JSON.parse(
