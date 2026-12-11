@@ -71,9 +71,9 @@ Run these stories in order:
 1. Create a 24-word software wallet, record its credential offline, restart, unlock, then recover it into a second disposable profile.
 2. Generate three differently labeled receive requests; inspect path/large QR, discard one unused request, fund another, mine, sync, and verify the used request cannot be discarded.
 3. Freeze/unfreeze coins; compare automatic and exact coin selection; reject wrong-network and malformed recipients.
-4. Send, reject a wrong PIN, sign with the correct PIN, broadcast, mine, restart, and inspect activity/details/notifications.
+4. Send, reject a wrong wallet passphrase, sign with the correct passphrase, broadcast, mine, restart, and inspect activity/details/notifications.
 5. Create an unconfirmed replaceable payment, use **Increase fee**, review the changed fee, sign/broadcast, mine, and confirm only the replacement wins.
-6. Create an unconfirmed payment with wallet change, use **Spend output (CPFP)**, review the child/package fee, sign/broadcast, mine, and confirm the package.
+6. Create an unconfirmed payment with wallet change, use **Speed up confirmation** → **Review additional fee**, sign/broadcast, mine, and confirm the payment.
 7. Create a 2-of-3 wallet, export BSMS and Groot JSON, reconstruct the same first address from each, and complete a two-signer file/UR PSBT round trip.
 8. Set a known recovery birthday and gap, perform full rescan, restart, and verify history/balance/labels. Repeat with a deliberately too-late birthday and confirm the documented omission warning.
 
@@ -114,9 +114,9 @@ This is the next public-network rehearsal after the isolated Regtest stories pas
 
 4. Enter a wrong wallet passphrase once and require the stable invalid-credential message with the wallet still locked. Retry with the correct passphrase and require a successful unlock. Never record either value.
 
-5. Connect the already-synchronized local node using **This Mac**, RPC URL `http://127.0.0.1:48332`, username/password authentication, RPC username `groot-testnet4`, the existing RPC password, and the selected wallet's wallet passphrase. These are two different credentials. Require a successful exact-Testnet4 chain check and ensure raw JSON-RPC or transport errors never appear in the UI.
+5. On macOS, connect the already-synchronized standard local node using **This Mac → Automatic (this Mac)**, then enter only the selected wallet's PIN/passphrase and choose **Save & test** (ADR 0125). For a custom port/data directory or another platform, explicitly select username/password authentication and enter that Core's dedicated RPC credentials separately from the wallet credential. Require a successful exact-Testnet4 chain check and ensure raw JSON-RPC or transport errors never appear in the UI.
 
-6. Restart Groot and unlock the same wallet. Confirm the saved node route and RPC credentials decrypt from the portable wallet envelope, the node reconnects, and no Keychain prompt appears. Lock and unlock once more to exercise session cleanup.
+6. Restart Groot and unlock the same wallet. Confirm the saved route reconnects without a Keychain prompt. Automatic authentication reads Core's current native cookie; manual authentication decrypts the saved RPC credentials from the portable wallet envelope. Lock and unlock once more to exercise session cleanup.
 
 7. Generate a permanently labeled receive address, send a small disposable Testnet4 amount from an independent source, sync, and record only sanitized pass/fail evidence for mempool arrival, confirmation, balance, label, and activity persistence after restart.
 
@@ -229,7 +229,7 @@ cd /absolute/path/to/groot
 pnpm release:compare /absolute/path/to/build-a /absolute/path/to/build-b
 ```
 
-The comparator rejects symlinks, unexpected or missing files, stale recorded digests, different build environments, different SBOMs, and different binaries. Resolve any mismatch before signing. `pnpm release:test:compare` exercises those fail-closed boundaries, different linker UUID salts, tampered ad hoc code pages, and synthetic user/checkout/Cargo-home prefixes; it requires content-normalized byte-identical executables with valid ad hoc signatures and proves physical paths do not survive in them. The completed `2110eaf` two-machine run is recorded in [`reproducible-mainnet-builds-2026-09-04.md`](reproducible-mainnet-builds-2026-09-04.md). Signing/notarization requires the release owner's Apple identity and protected credentials. Verify the resulting package with:
+The comparator rejects symlinks, unexpected or missing files, stale recorded digests, different build environments, different SBOMs, and different binaries. Resolve any mismatch before signing. `pnpm release:test:compare` exercises those fail-closed boundaries, different linker UUID salts, tampered ad hoc code pages, and synthetic user/checkout/Cargo-home prefixes; it requires content-normalized byte-identical executables with valid ad hoc signatures and proves physical paths do not survive in them. The completed `2110eaf` two-machine run is recorded in [`reproducible-mainnet-builds-2026-09-04.md`](https://github.com/grootwallet/groot/blob/8a64ea1575567a09c718009c8d4fe47a5d17f342/docs/reproducible-mainnet-builds-2026-09-04.md). Signing/notarization requires the release owner's Apple identity and protected credentials. Verify the resulting package with:
 
 ```sh
 cd /path/to/groot-app

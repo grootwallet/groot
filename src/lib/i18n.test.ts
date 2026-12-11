@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { spendPolicyCopy, signerRoleCopy } from './locales/send';
+import { localCoreErrorCopy } from './locales/settings';
 import { readFileSync } from 'node:fs';
 import {
   formatConfirmationCount,
@@ -182,6 +183,35 @@ describe('locale preferences', () => {
     expect(translate('fr', 'More information')).toBe('Plus d’informations');
   });
 
+  it('keeps per-coin spending-path guidance specific in every language', () => {
+    expect(
+      translate(
+        'fr',
+        'Delayed spending paths become available separately for each coin. The primary path remains available.'
+      )
+    ).toBe(
+      'Les chemins de dépense différés deviennent disponibles séparément pour chaque pièce. Le chemin principal reste disponible.'
+    );
+    expect(
+      translate(
+        'es',
+        'Recovery-key access becomes available separately for each coin. Your normal keys keep working.'
+      )
+    ).toBe(
+      'El acceso con la clave de recuperación se habilita por separado para cada moneda. Tus claves normales siguen funcionando.'
+    );
+    expect(
+      translate(
+        'fr',
+        'Heir access becomes available separately for each coin. Your normal keys keep working.'
+      )
+    ).toBe(
+      'L’accès de l’héritier devient disponible séparément pour chaque pièce. Vos clés normales continuent de fonctionner.'
+    );
+    expect(translate('fr', 'Who can sign')).toBe('Qui peut signer');
+    expect(translate('es', 'Who can sign')).toBe('Quién puede firmar');
+  });
+
   it('provides non-empty French and Spanish copy for every catalog entry', () => {
     expect(Object.keys(copyCatalog).length).toBeGreaterThan(800);
     for (const translation of Object.values(copyCatalog)) {
@@ -223,4 +253,31 @@ it('preserves only allowlisted native signer-role guidance', () => {
     code: 'insufficient_signatures'
   });
   expect(localizedError(unknown, 'fr')).not.toContain('untrusted role text');
+});
+
+describe('local Testnet4 authentication guidance', () => {
+  it('keeps the exact safe native instructions in all three languages', () => {
+    for (const [message, translations] of Object.entries(localCoreErrorCopy)) {
+      const code = message.startsWith('Groot cannot read')
+        ? 'network_unavailable'
+        : 'invalid_node_config';
+      const error = Object.assign(new Error(message), { code });
+      expect(localizedError(error, 'en')).toBe(message);
+      expect(localizedError(error, 'fr')).toBe(translations.fr);
+      expect(localizedError(error, 'es')).toBe(translations.es);
+    }
+  });
+
+  it('retains generic categories for unrecognized or extended native details', () => {
+    const message = Object.keys(localCoreErrorCopy)[0] + ' private file details';
+    const error = Object.assign(new Error(message), { code: 'network_unavailable' });
+    for (const locale of ['en', 'fr', 'es'] as const) {
+      expect(localizedError(error, locale)).not.toContain('private file details');
+    }
+    const invalid = Object.assign(new Error('private file details'), {
+      code: 'invalid_node_config'
+    });
+    expect(localizedError(invalid, 'fr')).not.toContain('private file details');
+    expect(localizedError(invalid, 'es')).not.toContain('private file details');
+  });
 });

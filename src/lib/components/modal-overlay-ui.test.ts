@@ -12,9 +12,10 @@ describe('modal overlay', () => {
     expect(modal).toContain('node.remove()');
   });
 
-  it('pins the backdrop to every edge of the web viewport', () => {
+  it('sizes the fixed backdrop from every viewport edge without zoom-scaled viewport height', () => {
+    // Browser geometry coverage also checks short viewports and desktop zoom.
     expect(styles).toMatch(
-      /\.modal-layer\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?inset:\s*0;[\s\S]*?height:\s*100dvh;[\s\S]*?box-sizing:\s*border-box;[\s\S]*?overflow:\s*hidden;[\s\S]*?align-items:\s*flex-start;[\s\S]*?padding:\s*clamp\(48px, 5vh, 60px\) 18px 18px;/
+      /\.modal-layer\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*height:\s*auto;[^}]*box-sizing:\s*border-box;[^}]*overflow:\s*hidden;[^}]*align-items:\s*flex-start;[^}]*padding:\s*clamp\(48px, 5vh, 60px\) 18px 18px;/
     );
     expect(modal).not.toContain('--modal-document-top');
   });

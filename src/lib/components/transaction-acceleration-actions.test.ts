@@ -11,7 +11,10 @@ describe('transaction acceleration actions', () => {
     expect(component).toContain('accelerate=rbf');
     expect(component).toContain('accelerate=cpfp');
     expect(component).toContain("<ArrowUp size={15} />{translate($locale, 'Increase fee (RBF)')}");
-    expect(component).toContain("<Layers size={15} />{translate($locale, 'Spend output (CPFP)')}");
+    expect(component).toContain(
+      "<Layers size={15} />{translate($locale, 'Speed up confirmation')}"
+    );
+    expect(component).toContain("<summary>{translate($locale, 'Speed up confirmation')}</summary>");
   });
 
   it('offers sender-side RBF only for replaceable external outgoing transactions', () => {
@@ -23,7 +26,8 @@ describe('transaction acceleration actions', () => {
 
   it('offers CPFP only when the transaction pays an output to this wallet', () => {
     expect(component).toContain('(transaction.walletOutputAmount ?? 0) > 0');
-    expect(component).toContain('{#if canSpendOutput}<Button');
+    expect(component).toContain("{#if canSpendOutput && transaction.direction === 'received'}");
+    expect(component).toContain('{:else if canSpendOutput}<Button');
   });
 
   it('gives the two actions a responsive grid without shrinking their icons', () => {

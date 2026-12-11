@@ -25,6 +25,7 @@ pub struct CoreNodeConfig {
     pub backend: ChainBackend,
     pub auth: RpcAuthMode,
     pub username: Option<String>,
+    // Compatibility field for saved credentials; executable connections reject it.
     #[serde(default)]
     pub tor_proxy: Option<String>,
 }
@@ -37,6 +38,7 @@ pub struct CoreNodeConfig {
 pub enum WalletSyncSource {
     #[default]
     BitcoinCore,
+    // Decode-only compatibility shape. No peer backend can execute this selection.
     CompactFilters {
         peers: Vec<String>,
         required_peers: u8,
@@ -46,19 +48,16 @@ pub enum WalletSyncSource {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedCompactFilterConfig {
-    pub peers: Vec<SocketAddr>,
-    pub required_peers: u8,
-    pub discover_peers: bool,
-    pub tor_proxy: Option<SocketAddr>,
-}
-
 impl WalletSyncSource {
-    pub fn validate(
-        &self,
-        network: Network,
-    ) -> Result<Option<ValidatedCompactFilterConfig>, NetworkConfigError> {
+    pub fn validate(&self, _network: Network) -> Result<(), NetworkConfigError> {
+        match self {
+            Self::BitcoinCore => Ok(()),
+            Self::CompactFilters { .. } => Err(NetworkConfigError::UnsupportedSyncSource),
+        }
+    }
+
+    // Historical settings remain readable without selecting a replacement route.
+    pub fn validate_legacy(&self, network: Network) -> Result<(), NetworkConfigError> {
         let Self::CompactFilters {
             peers,
             required_peers,
@@ -66,7 +65,7 @@ impl WalletSyncSource {
             tor_proxy,
         } = self
         else {
-            return Ok(None);
+            return Ok(());
         };
         if network == Network::Bitcoin {
             return Err(NetworkConfigError::UnsupportedSyncSource);
@@ -130,12 +129,7 @@ impl WalletSyncSource {
         if parsed_proxy.is_some() && *discover_peers {
             return Err(NetworkConfigError::ProxyDnsLeak);
         }
-        Ok(Some(ValidatedCompactFilterConfig {
-            peers: parsed_peers,
-            required_peers: *required_peers,
-            discover_peers: *discover_peers,
-            tor_proxy: parsed_proxy,
-        }))
+        Ok(())
     }
 }
 
@@ -159,6 +153,13 @@ fn peer_netgroup(ip: IpAddr) -> PeerNetgroup {
 }
 
 impl CoreNodeConfig {
+    pub fn validate_supported(&self) -> Result<Url, NetworkConfigError> {
+        let url = self.validate()?;
+        ensure_rpc_transport_supported(url.as_str(), self.tor_proxy.as_deref())?;
+        Ok(url)
+    }
+
+    // Validate the saved shape, including the retired route bound to protected credentials.
     pub fn validate(&self) -> Result<Url, NetworkConfigError> {
         let url = self.backend.validate()?;
         if matches!(self.backend, ChainBackend::Esplora { .. }) {
@@ -174,7 +175,7 @@ impl CoreNodeConfig {
                 let proxy = proxy
                     .parse::<SocketAddr>()
                     .map_err(|_| NetworkConfigError::InvalidProxy)?;
-                let onion = url.host_str().is_some_and(crate::tor_rpc::is_v3_onion);
+                let onion = url.host_str().is_some_and(is_v3_onion);
                 if !matches!(self.backend, ChainBackend::RemoteCore { .. })
                     || !proxy.ip().is_loopback()
                     || proxy.port() == 0
@@ -185,7 +186,7 @@ impl CoreNodeConfig {
                 }
             }
             None if matches!(self.backend, ChainBackend::RemoteCore { .. })
-                && url.host_str().is_some_and(crate::tor_rpc::is_v3_onion) =>
+                && url.host_str().is_some_and(is_v3_onion) =>
             {
                 return Err(NetworkConfigError::InvalidProxy)
             }
@@ -220,6 +221,7 @@ pub enum NetworkConfigError {
     InsufficientPeerDiversity,
     ProxyDnsLeak,
     UnsupportedSyncSource,
+    RetiredTransport,
 }
 
 pub const ESPLORA_PRESETS: &[(&str, &str)] = &[
@@ -250,8 +252,8 @@ impl ChainBackend {
         if local_only && !is_loopback(host) {
             return Err(NetworkConfigError::InsecureRemote);
         }
-        let onion = crate::tor_rpc::is_v3_onion(host);
-        if host.ends_with(".onion") && !onion {
+        let onion = is_v3_onion(host);
+        if host.trim_end_matches('.').ends_with(".onion") && !onion {
             return Err(NetworkConfigError::InvalidProxy);
         }
         if remote && parsed.scheme() != "https" && !is_loopback(host) && !onion {
@@ -267,6 +269,32 @@ impl ChainBackend {
         }
         Ok(parsed)
     }
+}
+
+// This gate also guards the lowest RPC-client construction boundary. Never discard
+// an old proxy and send the same credentials directly, including to onion DNS.
+pub fn ensure_rpc_transport_supported(
+    endpoint: &str,
+    tor_proxy: Option<&str>,
+) -> Result<(), NetworkConfigError> {
+    let endpoint = Url::parse(endpoint).map_err(|_| NetworkConfigError::InvalidUrl)?;
+    if tor_proxy.is_some()
+        || endpoint
+            .host_str()
+            .is_some_and(|host| host.trim_end_matches('.').ends_with(".onion"))
+    {
+        return Err(NetworkConfigError::RetiredTransport);
+    }
+    Ok(())
+}
+
+fn is_v3_onion(host: &str) -> bool {
+    host.strip_suffix(".onion").is_some_and(|label| {
+        label.len() == 56
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
+    })
 }
 
 #[cfg(test)]
@@ -462,24 +490,32 @@ mod tests {
             tor_proxy: None,
         };
         assert_eq!(
-            source.validate(Network::Signet),
+            source.validate_legacy(Network::Signet),
             Err(NetworkConfigError::InsufficientPeerDiversity)
         );
-        assert!(source.validate(Network::Regtest).is_ok());
+        assert!(source.validate_legacy(Network::Regtest).is_ok());
     }
 
     #[test]
-    fn compact_filters_are_rejected_on_mainnet() {
+    fn retired_compact_filters_are_rejected_on_every_network() {
         let source = WalletSyncSource::CompactFilters {
             peers: vec!["127.0.0.1:8333".into(), "127.0.0.2:8333".into()],
             required_peers: 2,
             discover_peers: false,
             tor_proxy: None,
         };
-        assert_eq!(
-            source.validate(Network::Bitcoin),
-            Err(NetworkConfigError::UnsupportedSyncSource)
-        );
+        for network in [
+            Network::Bitcoin,
+            Network::Regtest,
+            Network::Signet,
+            Network::Testnet4,
+        ] {
+            assert_eq!(
+                source.validate(network),
+                Err(NetworkConfigError::UnsupportedSyncSource)
+            );
+            assert!(WalletSyncSource::BitcoinCore.validate(network).is_ok());
+        }
     }
 
     #[test]
@@ -491,7 +527,7 @@ mod tests {
             tor_proxy: Some("127.0.0.1:9050".into()),
         };
         assert_eq!(
-            source.validate(Network::Signet),
+            source.validate_legacy(Network::Signet),
             Err(NetworkConfigError::ProxyDnsLeak)
         );
     }
@@ -505,7 +541,7 @@ mod tests {
             tor_proxy: None,
         };
         assert_eq!(
-            source.validate(Network::Signet),
+            source.validate_legacy(Network::Signet),
             Err(NetworkConfigError::InvalidPeerConfiguration)
         );
     }
@@ -522,7 +558,7 @@ mod tests {
                 discover_peers: false,
                 tor_proxy: None,
             };
-            assert!(source.validate(Network::Signet).is_err());
+            assert!(source.validate_legacy(Network::Signet).is_err());
         }
 
         let diverse = WalletSyncSource::CompactFilters {
@@ -531,6 +567,53 @@ mod tests {
             discover_peers: false,
             tor_proxy: None,
         };
-        assert!(diverse.validate(Network::Signet).is_ok());
+        assert!(diverse.validate_legacy(Network::Signet).is_ok());
+    }
+    #[test]
+    fn retired_settings_round_trip_without_changing_route_or_fields() {
+        let raw = r#"{"type":"compact_filters","peers":["127.0.0.1:18444"],"required_peers":1,"discover_peers":false,"tor_proxy":"127.0.0.1:9050"}"#;
+        let source: WalletSyncSource = serde_json::from_str(raw).unwrap();
+        assert!(source.validate_legacy(Network::Regtest).is_ok());
+        assert_eq!(
+            serde_json::to_value(&source).unwrap(),
+            serde_json::from_str::<serde_json::Value>(raw).unwrap()
+        );
+        assert_eq!(
+            source.validate(Network::Regtest),
+            Err(NetworkConfigError::UnsupportedSyncSource)
+        );
+        let config = CoreNodeConfig {
+            backend: ChainBackend::RemoteCore {
+                url: format!("http://{ONION}:8332"),
+            },
+            auth: RpcAuthMode::UserPass,
+            username: Some("groot".into()),
+            tor_proxy: Some("127.0.0.1:9050".into()),
+        };
+        let encoded = serde_json::to_string(&config).unwrap();
+        let decoded: CoreNodeConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, config);
+        assert!(decoded.validate().is_ok());
+        assert_eq!(
+            decoded.validate_supported(),
+            Err(NetworkConfigError::RetiredTransport)
+        );
+    }
+
+    #[test]
+    fn retired_transport_cannot_fall_back_to_direct_or_onion_dns() {
+        for (endpoint, proxy) in [
+            (format!("http://{ONION}:8332"), Some("127.0.0.1:9050")),
+            (format!("https://{ONION}"), None),
+            (format!("https://{ONION}."), None),
+            ("https://node.example".into(), Some("127.0.0.1:9050")),
+        ] {
+            assert_eq!(
+                ensure_rpc_transport_supported(&endpoint, proxy),
+                Err(NetworkConfigError::RetiredTransport)
+            );
+        }
+        assert!(ensure_rpc_transport_supported("https://node.example", None).is_ok());
+        assert!(ensure_rpc_transport_supported("http://127.0.0.1:18443", None).is_ok());
     }
 }

@@ -1,123 +1,111 @@
 # User flows
 
-Desktop state transitions from the shipped 5.2.0 baseline. The [5.3 mobile plan](mobile-5.3-plan.md) owns mobile candidate flows; internal iOS Testnet4 key and QR signer flows are enabled under ADR 0096 for acceptance testing, while other mobile platforms/networks, USB signing and multisig broadcast remain blocked. [Product behavior](product-spec.md) owns policy; [design system](design-system.md) owns presentation; [status](implementation-status.md) owns availability. Do not append historical overrides here.
-
-ADR 0093 requires phone software create/restore and desktop-led multisig phone pairing/recovery/signing as distinct mobile flows. They are wired in the RC2 candidate; complete physical acceptance remains pending. QR shares public policy and PSBTs, never private keys; the [RC2 record](testing/5.3.0-rc2-mobile-keys.md) records what is actually verified.
+These are the supported desktop transitions and retained phone compatibility paths. [Product behavior](product-spec.md) owns policy, [implementation status](implementation-status.md) owns availability, and [design system](design-system.md) owns presentation. Fresh phone enrollment and new mobile layout remain on `codex/mobile-pairing` under [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md). Mobile USB signing, multisig broadcast and other mobile platforms/networks remain blocked. The [mobile plan](mobile-5.3-plan.md) and [RC2 record](testing/5.3.0-rc2-mobile-keys.md) retain deferred and historical phone evidence.
 
 ## Create and restore
 
-| Flow             | Transition                                                                                                                                 | Failure/cancel                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Software create  | Add wallet → native privacy gate → 24 words → verify now/later → name + confirmed passphrase + backup acknowledgement → fingerprint → open | Entropy/credential/storage errors create no partial wallet; deferred verification remains visible    |
-| Software restore | Recover → name/passphrase → native word entry → exact descriptor reconstruction → open                                                     | Wrong credential does not select another wallet; cancellation retains no words                       |
-| Hardware add     | Public file/text/QR or selected device → network/origin validation → full account proof → fingerprint comparison → name + app PIN → open   | Private/ambiguous/mismatched data fail closed; reconnect requires fresh selection                    |
-| Multisig create  | Standard policy → name/threshold → independent public signers → policy/first-address proof → backup/recovery drill → app PIN → open        | Draft persists public state only; Recovery and Assisted recovery cards are disabled with Coming soon |
-| Multisig restore | Select BSMS/JSON/descriptor → parse actual policy/signers → derive/compare first address → app PIN → open                                  | Never substitute default 2-of-3/2-of-4 for the imported model; PDF is not importable                 |
+| Flow             | Transition                                                                                                                           | Failure or cancellation                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Software create  | Add wallet → privacy gate → 24 words → verify now/later → name, passphrase and backup acknowledgement → fingerprint → open           | Entropy, credential or storage failure creates no partial wallet; deferred verification remains visible. |
+| Software restore | Recover → name/passphrase → native word entry → exact descriptor reconstruction → open                                               | Wrong credential never selects another wallet; cancellation retains no words.                            |
+| Hardware add     | Public import or selected device → network/origin validation → full account proof → fingerprint comparison → name and app PIN → open | Private, ambiguous or mismatched input fails closed; reconnect requires fresh selection.                 |
+| Multisig create  | Policy → name/threshold → independent public signers → policy/first-address proof → backup/recovery drill → app PIN → open           | Draft contains public state only; unavailable Recovery and Assisted recovery choices remain disabled.    |
+| Multisig restore | BSMS/JSON/descriptor → parse actual policy/signers → derive and compare first address → app PIN → open                               | Never substitute a default policy for the import; PDF is not an import format.                           |
 
-No creation form copies another wallet's network setup. Timelocked restoration is not what **restore a backup** means.
+Creating a wallet never copies another wallet's node setup. Timelocked wallet recovery is distinct from restoring a backup.
 
 ## Open, sync and configure
 
-`unlock selected wallet → paint committed state → history consent if needed → approve genesis scan OR open Bitcoin Core connection directly`
+`unlock selected wallet → show committed state → history consent if needed → approve genesis scan or configure Bitcoin Core`
 
-Consent names managed-service privacy. Approval pauses automatic sync, persists the selected wallet's genesis settings and starts the scan. Error returns a durable standard notice with retry; targeted genesis retry remains possible after partial observations. Decline does not silently choose a network.
+Consent explains managed-service privacy. Approval saves the selected wallet's settings and starts scanning; errors have a durable retry. Decline never selects a network silently. A partial scan can be retried without inventing verified history.
 
-`Settings → Bitcoin Core connection → Groot managed / local / custom remote → validate exact network/genesis → protect per-wallet settings → scan`
+`Settings → Bitcoin Core → managed, This Mac or custom remote → verify network and genesis → protect per-wallet settings → scan`
 
-Settings reuse is a separate explicit source-wallet action; its source must be unlocked. Copy connection/sync preferences only. Mainnet managed renewal is explicit. Test networks may separately select compact-filter confirmed activity; no Mainnet or silent fallback.
+Reusing another wallet's node settings is an explicit, authenticated action that copies connection and sync preferences only. Retired Tor/Kyoto choices remain visible as unsupported until explicit authenticated replacement. On macOS Testnet4, **This Mac → Automatic (this Mac) → wallet credential → Save & test** reads the standard local Core cookie. A missing or unsafe cookie gives an inline error and retry; username/password remains available for a custom setup. Saved manual settings survive reopening. Dismissing or changing mode clears temporary credentials; late results cannot update another wallet.
 
-`Settings → birthday/gap draft → credential → save → full scan → atomic completion OR cancel/failure`
+`birthday/gap draft → credential → save → full scan → atomic completion or cancel/failure`
 
-Show retained-history facts for pruned nodes. Keep old committed state distinct from current progress. Resume after lock/restart when possible; cancelled run progress is discarded. Normal automatic sync is selected-wallet, single-flight and 35-second post-attempt. Explicit activity/actions pause it; unavailable refresh keeps existing data with retry.
+Show retained-history limits for pruned nodes, and distinguish committed history from progress. Resume where supported after lock/restart; cancellation discards unfinished progress. Unavailable refresh retains committed data and offers retry.
 
-`global Settings → Bitcoin network → warning/confirmation → process restart → isolated selected-network profiles`
+`global Settings → network warning/confirmation → restart → isolated profiles for that network`
 
-Global appearance/network/build identity stays available while locked or without a wallet. Wallet node settings and protected data require unlock.
+Global appearance, network and build identity remain available while locked. Wallet node settings and protected data require unlock.
 
 ## Receive
 
-`New receive address → up to five label tokens → native atomic reveal → QR/copy → optional hardware verification/address details → payment observed`
+`New address → up to five label tokens → atomic reveal → QR/copy → optional device proof/details → payment observed`
 
-Tab commits a label in the shared editor. Labels are permanent; text may be reused. Policy-verification failure uses WarningNotice plus the blue outlined Open Policy action. Verify the required signers, return, then generate.
+Tab commits a label token. Labels are permanent and their normalized text may be reused. Policy failure gives a durable warning and **Open Policy**; verify the required signers before returning to generate. Device verification requires explicit candidate selection, fresh account proof, device display and exact address comparison. Passive discovery and dated evidence never claim live membership. Model-specific unlock/retry remains available; unsupported delayed-policy USB actions stay blocked.
 
-`address/policy verification → passive device scan → explicitly select candidate → fresh account proof → device display → exact address comparison → optional Address details`
-
-All devices use the same comparison and derivation rows. **Select to identify** is amber and never claims membership. A selected device may need unlock; fresh proof precedes display. Historical evidence is dated and not live readiness. Trezor PIN/reconnect and BitBox retry remain model-specific. Unsupported delayed-policy USB actions stay unavailable.
-
-`unused awaiting request → discard exact address/labels → confirm → retire from presentation, continue monitoring`
-
-`eligible unlabeled multisig received output → Add first permanent label → shared token editor → native ownership/eligibility → one atomic assignment`
+Only an unused awaiting-payment address can be discarded: confirm the exact address and labels, retire it from presentation, and keep monitoring it. An eligible unlabeled multisig received output may receive its first permanent label through native ownership and eligibility checks in one atomic assignment.
 
 ## Send and acceleration
 
-`recipient or parsed QR → amount/labels → eligible coins + fee → native persisted PSBT → authoritative review → software credential OR verified hardware/file signatures → final validation → broadcast → durable result`
+`recipient/QR → amount and labels → eligible coins and fee → persisted PSBT → native review → credential or verified signatures → final validation → broadcast → durable result`
 
-Unknown required payment parameters and unsupported Payjoin requests fail without conventional-payment fallback. Frozen coins remain ineligible. Hardware approval and imported signatures cannot replace the transaction or its intended outputs.
+Normal review shows the complete destination and native-reviewed amount, fee and total; discreet mode hides the destination until explicit reveal. CPFP shows its additional fee through review, authorization and result. Unknown required payment parameters and unsupported Payjoin fail without ordinary-payment fallback. Frozen coins are ineligible; hardware or imported signatures cannot change reviewed outputs.
 
-`pending payment → RBF/CPFP native quote → added cost → optional fee detail → reviewed persisted proposal → normal signing/broadcast`
+Save recipient and label intent to the explicitly selected wallet before advancing. Disable intent fields and duplicate submission while saving. Failure retains intent with inline error and retry. Reads and clears target that wallet; an in-flight discard must not trigger a teardown save. A late result from an abandoned route or wallet cannot navigate or report success.
 
-Invalid/stale quotes disable continuation. Confirmed originals make saved proposals read-only; explicit discard preserves the payment. Final submission rechecks the configured node's original mempool state. Reopen resumes a proposal and collected signatures; navigation preserves it, destructive discard asks confirmation.
+`pending payment → native RBF/CPFP quote → added cost → persisted proposal review → signing and broadcast`
+
+Invalid or stale quotes block continuation. RBF requires the exact original payment recorded by Groot; node-only history cannot authorize a replacement. Saved proposals without that proof cannot be exported or signed. A confirmed original makes its saved acceleration read-only; discard preserves the original payment. Final submission rechecks the configured node's mempool state. Reopen restores the proposal and collected signatures; destructive discard asks confirmation.
+
+QR capture begins on **Allow camera**. Denied, busy and unavailable errors remain distinct and retryable. Closing releases capture even if permission arrives late; typed payment and PSBT import remain usable.
 
 ## Coins, activity and notifications
 
-`Coins → inspect provenance/reuse → select or confirm freeze/unfreeze → native eligibility state`
+`Coins → inspect provenance/reuse → confirm freeze/unfreeze → native eligibility state`
 
-Sorting never changes policy/history. Reuse describes canonical external outputs, not duplicate replaced versions. Privacy warnings explain linked sources without inventing ownership.
+Sorting changes neither policy nor history. Reuse refers to canonical external outputs, and privacy warnings explain linked sources without inventing ownership.
 
-`Activity → committed page → search/sort → next page OR retain rows with retry`
+`Activity → committed page → search/sort → next page or retained rows with retry`
 
-Receipt, broadcast and first-confirmation results update durable state. Notifications are wallet/session-bound, persisted and acknowledged idempotently; switching/locking invalidates stale frontend delivery. No terminated-app push.
+Receipt, broadcast and first confirmation update durable state. Notifications are wallet/session-bound, persistent and idempotently acknowledged; switch or lock invalidates stale delivery. There is no terminated-app push.
 
 ## Backup, labels, PIN and deletion
 
-| Action         | Transition                                                                                        | Guard                                                                                                              |
-| -------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Public backup  | PIN → prepare BSMS/JSON → copy/save or printable PDF → first-address drill                        | Export reveals activity, cannot spend; changing format does not repeat PIN; clear memory on exit                   |
-| Labels         | Settings → privacy warning → native JSONL picker → atomic import/export → inline result + toast   | Foreign/conflicting data changes nothing; matched xpub records keep current signer names                           |
-| Change app PIN | Hardware/multisig Settings → current/new/confirm → rotation → lock → new PIN unlock               | Software passphrase cannot change; failures clear fields; interrupted writes roll back before authentication       |
-| Delete         | Settings → credential → DELETE → spaced backup acknowledgement(s) → removal → next wallet/welcome | Funded software needs verified backup; software requires separate passphrase backup; multisig needs recovery drill |
-| App logs       | Settings → immediate skeleton → sanitized records → filter/copy/export                            | No identifiers, labels, values, credentials or arbitrary backend messages                                          |
+| Action         | Transition                                                                      | Guard                                                                                                             |
+| -------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Public backup  | PIN → BSMS/JSON copy/save or printable PDF → first-address drill                | Export reveals activity but cannot spend; changing format does not repeat PIN; clear transient data on exit.      |
+| Labels         | Privacy warning → native JSONL picker → atomic import/export → inline result    | Foreign/conflicting data changes nothing; matched xpub records keep signer names.                                 |
+| Change app PIN | Current/new/confirm → rotate → lock → new-PIN unlock                            | Software passphrase cannot change; failure clears fields; interrupted writes roll back.                           |
+| Delete         | Credential → DELETE → backup acknowledgement(s) → removal → next wallet/welcome | Funded software requires verified backup; software passphrase backup and multisig recovery drill remain separate. |
+| App logs       | Skeleton → sanitized records → filter/copy/export                               | No identifiers, labels, values, credentials or arbitrary backend errors.                                          |
 
-Delete and PIN work run off the native UI thread. Error/loading/cancel/retry remain explicit; no toast is the sole result.
+PIN and deletion work run off the UI thread. Loading, error, cancellation and retry have durable inline results, not only a toast.
 
-## Release notes and updates
+## Releases and accepted payments
 
-`first exact version open → localized offline notes → dismiss → exact-version app preference`
+`first exact-version open → offline localized notes → dismiss → exact-version preference`
 
-Settings exposes Updates beside build identity; the side menu exposes it only after detecting a newer stable release.
+`Updates → manual check or daily opt-in → offer/no update/offline/rate limit → signed manifest → bounded download → digest verification → reveal → explicit installation`
 
-`Updates → manual check OR daily opt-in → newer stable offer / no update / offline / rate limit → signed-manifest verification → bounded installer download → digest verification → reveal → explicit user installation`
+Closing cancels in-flight work; failure removes partial output. A missing owner key disables preparation with an inline reason. Wallet dialogs take priority over update toasts and corner actions.
 
-Closing in-flight work cancels it; failed/cancelled stages are removed. Missing owner trust key disables preparation with an inline reason. Wallet dialogs take precedence; corner actions and release toasts do not overlap them.
+After Core accepts a payment, local recording failure keeps its txid visible with an inline warning and blocks another payment from that result. Sync repairs only the exact canonical saved proposal; a missing snapshot is not an invented balance. Later refresh failure is a separate state ([ADR 0090](adr/0090-preserve-accepted-broadcast-outcomes.md)).
 
-## Accepted payment with local recording pending
+## Retained phone compatibility
 
-After Core accepts a payment, local storage failure keeps the accepted transaction ID visible with an inline warning and success notification. Do not offer another payment from that result. Sync repairs the existing saved proposal from exact canonical transaction identity; a missing snapshot is never replaced by an invented balance. Later refresh failure after a committed broadcast remains a separate pending-refresh state (ADR 0090).
+Existing phone setup routes remain reachable while another wallet is locked; they do not unlock it or start its background sync. Saved pairing resumes from its selected native session after app switching or restart, with pairing PIN and a repeated final QR if needed. Another session's QR cannot advance it.
 
-Separate mobile setup (`/mobile/pair`, `/mobile/recover`, `/mobile/watch`) remains reachable when an existing selected wallet is locked, including direct startup and Add another wallet. These routes pause selected-wallet session redirects and background sync; they never unlock that wallet. Phone-key creation/recovery still requires its own native backup and credential/device authorization. Background locking and authenticated wallet/signing routes remain protected.
+`/mobile/pair`, `/mobile/recover` and `/mobile/watch` remain reachable from direct startup and **Add another wallet**; they bypass selected-wallet redirects and sync only, never authentication.
 
-Phone-key pairing uses the same optional native backup verification as software creation. Cancelling word presentation creates no signer; Verify later stages the key with `backupVerified=false`, preserved through restart and final policy acceptance. Pairing and the shared-wallet policy page show the reminder. The latter offers native verification/reveal using a fresh app PIN and device authorization. Only a successful native word check clears the reminder. Existing staging and profile formats remain compatible.
+Fresh phone-key acceptance and new desktop invitation are blocked in this candidate. Existing staged keys and completed wallets retain backup, recovery, verification and signing compatibility; resume cannot create, replace or silently mark a key verified. Native recovery words and tokens remain outside the webview. Phone signing never broadcasts.
 
-After a QR is completely verified, release its camera stream and replace the preview with a compact success result before credential entry. Native mobile content scrolls between the fixed safe header and bottom controls, never beneath them. Keep setup copy brief; phone signer connections are QR. iOS uses Groot credentials without repeated platform prompts; an old key may need one final platform approval (ADR 0097).
+After a complete QR, release the camera and show a compact success result before credential entry. Watch-only QR import keeps an explicit Back to wallet action and releases late camera permission. The retained mobile layout keeps safe-area, keyboard and error clearance; the redesigned floating navigation remains deferred. See the [mobile plan](mobile-5.3-plan.md) for the separate track and [ADR 0097](adr/0097-groot-credential-ios-key-access.md) for the older-key platform prompt.
 
-Unlocked mobile screens omit the brand header and start below the system safe area. Sync and backup reminders use compact inline actions with 44px touch targets; recovery verification remains available. This presentation change has no BIP or persisted-format impact.
+## Fixed Continuity rehearsal
 
-Watch-only QR import retains an explicit Back to wallet action when mobile branding is hidden; leaving before camera permission resolves releases the eventual stream.
+On test networks: Partner/Family → assign fixed public signer roles → verify descriptor and first address → preserve public backup → open. Mainnet creation, phone pairing and direct USB Miniscript remain blocked for these policies.
 
-Coldcard receive and policy-address checks report a missing device policy with instructions to save and import the existing policy file. They do not record address verification on this error. Other device, cancellation and transport errors retain their existing classification.
+Choose a confirmed policy coin → available named delayed path → recipient, labels and fee → actual-PSBT review and required roles → partial signatures → fresh native finalization/broadcast. Show remaining blocks when unavailable; reorg, frozen input, stale chain or missing role block progress with an inline reason. Restart preserves the path through its exact CSV sequence. Renewal uses primary signatures and a fresh owned output before delayed maturity.
 
-Recipient fields disable OS capitalization, autocorrection and spellcheck so the system does not alter Bitcoin address text. Native network and checksum validation remains authoritative.
+## Failure and retry
 
-Spend policy failures explain the specific reason inline and in the existing toast, including the 100,000-sat Mainnet fee limit and how to retry. Mainnet payment amounts have no rollout ceiling; standard PSBT review and authorization remain required (ADR 0099).
+Hardware health never replaces saved policy and first-address proof. Coldcard file import is dated **Import recorded**, not device verification. A missing Coldcard policy explains how to save and import the existing policy file without recording address verification. Connection, account and policy errors remain visible after closing a dialog; retry clears only the old error.
 
-## Fixed continuity rehearsal
+Partial Core fee replies enable only available targets. Missing quotes remain unavailable; a validated custom rate stays possible. Invalid or stale rates block preparation. Spend-policy failure explains the specific reason and retry, including the 100,000-sat Mainnet fee limit; Mainnet payment amounts have no rollout ceiling ([ADR 0099](adr/0099-remove-mainnet-rollout-amount-ceiling.md)). Recipient fields disable OS capitalization, correction and spelling so address text is not changed; native network/checksum checks remain authoritative.
 
-On test networks, choose Partner or Family → assign the fixed public signer roles → verify descriptor/first address → preserve the public backup → open the wallet. Mainnet creation is blocked. Phone pairing and direct USB Miniscript are not offered for these policies.
-
-Coins → choose a confirmed policy coin → choose an available named delayed path → recipient, labels and fee → review the actual PSBT and required roles → export/import partial signatures → finalize and broadcast after fresh native checks. Unavailable paths show the remaining blocks; a reorg, frozen input, stale chain state or missing role blocks progress with an inline error. Restart preserves the selected path through the transaction's exact CSV sequence. Renewal uses primary signatures and a fresh owned output; it is available before the delayed paths mature.
-
-## RC10 test-feedback corrections
-
-Saved signer → Check signer → connection/identity result leaves saved policy import/address evidence independent. Coldcard file import is an explicit acknowledgement performed outside Groot; its timestamp says Import recorded. Payment and policy setup/review errors use the existing WarningNotice, including fee-estimator failures. Partial Core fee responses enable only available target buttons; missing targets stay disabled, with explicit custom-rate entry. No rate is fabricated and an unset/invalid custom rate blocks preparation. Mobile payment actions retain scroll clearance above fixed navigation when longer localized errors appear.
-
-Hardware account-read failure remains visible as a shared error notice after closing the scan dialog; reconnecting or retrying clears the stale error before a new attempt. Creation/recovery/settings/mobile and credential validation use the same notice, preserving their existing actions and error classification.
+Phone reset and teardown invalidate late decode, review and signing replies; clear PIN after dispatch. A dismissed signing result can be reviewed again from the same desktop proposal. Settings actions have separate request lifetimes: one read retry does not cancel another action, and late PIN-change feedback stays quiet after navigation while native completion remains authoritative. Clear credential fields after dispatch, failure and teardown.

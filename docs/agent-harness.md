@@ -1,77 +1,33 @@
 # Maintainer harness
 
-Use Node **24.19.0**, pnpm **11.13.1**, Rust **1.97.1** and committed lockfiles. Root/nested AGENTS guides apply. [Engineering standards](engineering-standards.md) own review and supply-chain rules; this page owns execution.
+`package.json`, `scripts/quality/validate.mjs`, the native test scripts, and `.github/workflows/` define executable commands and gates. Use their current values; do not copy CI command lists into agent prompts. Node, pnpm and Rust versions are pinned in `package.json`, `.node-version`, and `rust-toolchain.toml` and checked by the supply-chain gate.
 
 ## Before editing
 
-- Inspect status, staged/unstaged diffs and recent commits. Preserve unrelated work. Continue a suitable authorized branch; start new work from the default branch otherwise.
-- Verify the tracking issue with `gh issue view` or `gh issue list`; issue state is not implementation/certification proof. Commits use `Refs #N`; `Closes #N` requires complete acceptance. Do not mutate issues or push without authorization.
-- Identify process, port and profile ownership. Do not stop another task's app/Vite/Core process or run a second server on its port.
-- State compatibility. A breaking persisted format needs an ADR and explicit migration-versus-discard approval before implementation. Never repurpose funded certification data for tests.
+Inspect the checkout and live issue. Preserve unrelated work and confirm process, port, wallet-profile, and test-data ownership before running an app or node. Do not reuse funded certification data for automation. State whether any persisted format changes; a breaking format requires the owner's accepted migration-versus-discard choice first. A branch names commit history; a worktree is a separate checkout sharing that history.
 
-## Checks by scope
+## Checks
 
-| Scope                      | Command                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------ |
-| Formatting                 | `pnpm format`, review diff; `pnpm format:check`                                      |
-| Required handoff           | `pnpm validate`                                                                      |
-| Frontend types/units       | `pnpm check`; `pnpm test`                                                            |
-| Browser UI                 | `pnpm test:acceptance`; inspect 1180×780 and 390×844, both themes                    |
-| Frontend policy coverage   | `pnpm test:coverage`                                                                 |
-| Rust format                | `cargo fmt --check` from `src-tauri`                                                 |
-| Rust lint                  | `cargo clippy --locked --all-targets --all-features -- -D warnings` from `src-tauri` |
-| Rust tests                 | `cargo test --locked --all-features` from `src-tauri`                                |
-| Rust API docs              | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features`             |
-| Native network compilation | `pnpm network:check-builds`                                                          |
-| Real Core                  | `pnpm test:integration:regtest`                                                      |
-| Rust coverage              | `pnpm test:coverage:rust`; `pnpm test:coverage:rust:all`                             |
-| SBOM/license               | `pnpm test:sbom`                                                                     |
-| Combined local suite       | `pnpm test:full`                                                                     |
+Run `pnpm validate` before handoff, plus the Rust, real-Core, browser, network-build, coverage, hardware, or platform checks applicable to the change. `pnpm test:full` is the broad local suite. CI's workflow and `scripts/quality/ci-workflows.test.mjs` own the exact job inventory; a local check does not substitute for a skipped required job. Report failures as failures.
 
-`pnpm validate` covers formatting, scaffolding/boundaries/secrets, supply chain, brand, version/release guards, localization, hardware fixtures, release-verifier fixtures, runtime launcher, types, units and frontend build. It does not run every CI suite. `.github/workflows/ci.yml` additionally owns browser acceptance, dependency/RustSec audits, SBOM, policy/native coverage, Rust docs/tests/lint, all native networks and real-Core tests.
+`pnpm validate:internal` is development evidence for reviewed internal source; it is **not** public source authorization. The strict public gate remains closed until the exact source/version/tag decision is accepted. Do not refresh public pins, skip a failed security test, or infer package approval from a passing pull request. See [ADR 0109](adr/0109-external-internal-candidate-approval.md) and [ADR 0122](adr/0122-development-ci-and-public-release-approval.md).
 
-Use focused checks while iterating, then mandatory validation and applicable extended suites. Report actual failures; never weaken a gate to get green output. Documentation-only changes require formatting, reference checks and validation, not manufactured UI/device evidence.
+Browser fixtures prove presentation and orchestration only. Native IPC, real Core, iOS lifecycle, Windows/Linux drivers, physical signers, privacy, and release certification need their own evidence. Use disposable profiles and match an observation to its exact commit and artifact.
 
-## Native development
+## Native and package work
 
-`pnpm regtest:start` uses isolated `.regtest` Core data. `pnpm dev:native:regtest` selects the pinned runtime and saved isolated native profile. `pnpm dev:regtest` is only the browser fixture. Real-Core integration creates disposable data; never redirect it to a physical certification profile or replace a saved profile to make a test pass.
+The development commands in `package.json` use isolated Regtest data. The iOS foundation script builds an unsigned Testnet4 development archive with a separate identifier; do not install it on a phone or call it mobile acceptance without inspected signing, an explicitly selected disposable device, and physical recovery/signing checks. Windows/Linux internal packages remain Testnet4-only previews under [ADR 0106](adr/0106-5-4-cross-platform-testnet4-candidates.md). Compilation and passive HWI detection do not certify a model.
 
-## iOS foundation
+For Windows/Linux handoffs, follow [experimental desktop support](experimental-desktop.md) and read back the protected `internal-candidate-approval` Environment's owner reviewer setting before accepting CI artifacts.
 
-For ADR 0089 development, run `bash scripts/dev/tauri-ios-foundation.sh check`, then `init` once and `build`. This uses the pinned runtime, a distinct development bundle identifier, fixed Testnet4 under ADR 0091, bundled assets and isolated Cargo output. It creates an unsigned debug archive without installing or selecting a phone. Generated Apple files remain ignored. Device installation requires inspected development signing, an explicitly selected connected/unlocked phone and disposable data; see the [5.3 plan](mobile-5.3-plan.md). Native compile evidence does not certify pairing, signing, recovery or mobile support. Preserve release-source pins and report any mismatch rather than updating reviewed hashes. The [native review/device checklist](testing/5.3-native-review.md) separates the unsigned foundation archive from later pairing and signer acceptance.
+An internal Mac handoff builds from an owner-accepted full commit in a fresh detached checkout, keeps the separate Groot RC identity, verifies its HWI runtime, camera entitlement, app seal, SBOM/provenance and checksums, then inspects the mounted Finder window. Its ad-hoc signature is for internal testing only. The package scripts perform the mechanical checks; retain their output with the artifact.
 
-The RC2 signer rehearsal follows ADRs 0094–0096 and the [candidate record](testing/5.3.0-rc2-mobile-keys.md). The build script prepares generated version/framework metadata, excludes build-only libraries, verifies the actual Testnet4 library and strips debugging sections before development signing. These packaging checks do not replace physical key authorization, backup/recovery or QR signing acceptance.
+A public Mac release requires the exact accepted version/tag and source, reproducible executable evidence, the approved frozen signed HWI runtime, Developer ID signing, notarization, stapling, and the [Mainnet checklist](mainnet-release-checklist.md). Earlier candidate approval does not transfer. The [release procedure](release-update-rollback.md) and [signing record](release-git-tag-signing.md) own the remaining manual actions.
 
-## Packaging
+## Physical evidence and handoff
 
-Build from a clean tracked/untracked commit. Generate fresh target-specific SBOM/provenance after the executable exists. Generated output remains untracked.
+Run hardware preflight before a physical test, then record model, firmware, exact candidate, identity/address display, disconnect, cancellation, signing and restart observations in [hardware certification](hardware-certification.md). Keep secrets and live wallet identifiers out of reports. A discovery state or saved policy acknowledgement is not fresh account proof.
 
-| Purpose                            | Command/boundary                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Supporting unsigned build          | `pnpm release:unsigned`; fixed Mainnet: `pnpm release:unsigned:mainnet`                                                                                                                                                                                                                           |
-| Production multi-network evidence  | `pnpm release:unsigned:multi`; normally two clean machines, frozen signed HWI and signed extracted-runtime inputs, identical executable. ADRs 0088/0105 permit two clean checkouts with fresh isolated build state on the same Mac for v5.2.0/v5.3.0 only                                         |
-| Freeze signed HWI                  | `pnpm release:prepare:signed-hwi`; pinned upstream digest, approved HWI-only entitlement, timestamp and provenance                                                                                                                                                                                |
-| Freeze 5.3 signed HWI runtime      | `node scripts/release/signed-hwi-runtime.mjs prepare /absolute/hwi /absolute/signed-hwi-manifest.json /new/absolute/runtime`; signed Mach-O files and framework, exact runtime manifest, same Developer ID team. Use `verify` with the same three paths before both evidence builds and packaging |
-| Production macOS package           | `pnpm release:package:macos:ga`; compare reproduced executable before outer signing/notarization/stapling; no rebuild or HWI entitlement on Groot                                                                                                                                                 |
-| Private test candidate             | `pnpm build:native:multi:internal` or `pnpm build:native:mainnet:internal`; exact clean commit, pinned HWI, ad-hoc `REHEARSAL_ONLY`, verified app/DMG                                                                                                                                             |
-| Canonical-identity owner candidate | `pnpm build:native:multi:ga-candidate`; exact clean commit, pinned HWI, ad-hoc `REHEARSAL_ONLY`, verified app/DMG; accesses the released app's existing network-specific profiles, so use only after a verified backup                                                                            |
+Before handoff, review the final diff and report compatibility, BIP impact, checks run, failures, unverified physical work, and the exact commit. Update only the current documents whose claim changed; accepted ADRs and dated evidence remain historical records.
 
-Public packaging requires the accepted version/tag authorization and identical local HEAD, fresh `origin/main` and peeled annotated tag. For 5.3.0, `GROOT_SIGNED_HWI_RUNTIME` must name the same verified frozen runtime for each unsigned evidence build; the macOS packager takes that runtime directory between the signed-HWI manifest and output arguments and binds its digest to the reproduced executable before copying it into the app. It never creates/imports/prints signing credentials. Developer ID/notarization credentials must already be configured. Internal builders provide no production signing, notarization, push or public authorization.
-
-[Mainnet checklist](mainnet-release-checklist.md), [HWI provenance](hwi-artifact-provenance.md), [release signing](release-git-tag-signing.md) and [update/rollback](release-update-rollback.md) own evidence details. Earlier package/device passes apply only to their recorded candidate.
-
-## Evidence and hardware
-
-Label claims precisely: fixture, frontend unit, Rust unit/integration, isolated real Core, physical device, or independent review. Never imply a public release, platform, secure-erasure or privacy certification from automation.
-
-Before physical testing run `pnpm hardware:preflight`. Record model, firmware, exact candidate, observed result and limitations in the [certification worksheet/matrix](hardware-certification.md). Retest relevant identity, trusted display, unlock, disconnect, cancellation, signing and restart behavior after changes. No secrets or live identifiers in reports.
-
-Trezor Model One uses the bounded host PIN flow; Trezor Safe 3 unlocks on-device. BitBox02 and BitBox02 Nova need distinct exact-model evidence. `setup needed` identifies missing initialization, not a retry loop. Discovery readiness never means **Policy verified**; a saved policy requires its full account proof and first-address match. The supported seven-model matrix and firmware exceptions live in certification, not this harness.
-
-## Handoff
-
-Review the final diff. Update only documents owning changed behavior/evidence. State compatibility, BIP impact, actual verification, unverified physical/release work and commit identity. Do not append test transcripts or historical totals to current guides.
-
-Internal RC9 Coldcard Testnet4 packaging follows ADR 0098: verify the original HWI digest, complete extracted-runtime manifest and app seal, then compare device-free startup separately from physical identity/display/signing time. Use a disposable profile for physical acceptance; RC8 remains the compatible rollback. Never refresh reviewed-source pins to package this rehearsal.
-
-RC12 extends the internal Testnet4 runtime to Coldcard/Ledger/BitBox02/Trezor/Jade and a fresh operation-scoped client (ADRs 0101/0102). `pnpm test:hardware-preflight` includes device-free Python protocol fixtures. Explicit packaged probes must exit before `get_client`; Jade uses HWI's shared `test` selector only when native Testnet4 is active. Compare physical timings separately and preserve RC11 rollback.
+Performance scripts in `scripts/quality/` and parser campaigns in [`fuzz/README.md`](../fuzz/README.md) define their measurement budgets. Browser route timing is not native IPC readiness; synthetic signing is not hardware latency; a quiet finite parser corpus is not security certification. Keep comparable builds, toolchains and evidence outside the tracked source tree.

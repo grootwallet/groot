@@ -555,7 +555,7 @@ pub fn labels_for_subject(
     subject_kind: &str,
     subject_id: &str,
 ) -> Result<Vec<PermanentLabelDto>, bdk_wallet::rusqlite::Error> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT label.label_id, label.text,
                 CASE assignment.subject_kind
                   WHEN 'address' THEN 'receive'
@@ -611,6 +611,34 @@ pub fn payment_label_for_txid(
         },
     )
     .optional()
+}
+
+pub fn payment_label_for_txid_with_context(
+    db: &Connection,
+    txid: &str,
+    context: &SummaryContext<'_>,
+) -> Result<Option<PermanentLabelDto>, bdk_wallet::rusqlite::Error> {
+    context.require_connection(db)?;
+    if let Some(label) = context
+        .data
+        .subject_labels("transaction", txid)?
+        .into_iter()
+        .next()
+    {
+        return Ok(Some(label));
+    }
+    match context
+        .payment_labels
+        .get(txid)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        [] => Ok(None),
+        [label] => Ok(Some(read_stored(label)?.clone())),
+        // Historical duplicate proposal bindings have no SQL ordering contract.
+        // Preserve the original indexed lookup for this exceptional case.
+        _ => payment_label_for_txid(db, txid),
+    }
 }
 
 pub fn bind_broadcast_transaction(
@@ -686,6 +714,7 @@ fn source_provenance(
     })
 }
 
+#[cfg(test)]
 fn record_cluster_links(
     db: &Connection,
     clusters: &BTreeSet<String>,
@@ -710,6 +739,394 @@ fn record_cluster_links(
     Ok(())
 }
 
+// Bulk reads retain conversion failures at their source key. An unrelated bad
+// mapping must not fail a read which never uses that source, and orphan child
+// rows still mean unknown until their lineage exists.
+#[derive(Debug, Clone)]
+enum StoredReadError {
+    ColumnType(usize, String, bdk_wallet::rusqlite::types::Type),
+    Conversion(usize, bdk_wallet::rusqlite::types::Type, String),
+    Integer(usize, i64),
+    Invalid,
+}
+
+impl StoredReadError {
+    fn from_error(error: bdk_wallet::rusqlite::Error) -> Self {
+        use bdk_wallet::rusqlite::Error;
+        match error {
+            Error::InvalidColumnType(index, name, kind) => Self::ColumnType(index, name, kind),
+            Error::FromSqlConversionFailure(index, kind, error) => {
+                Self::Conversion(index, kind, error.to_string())
+            }
+            Error::IntegralValueOutOfRange(index, value) => Self::Integer(index, value),
+            _ => Self::Invalid,
+        }
+    }
+
+    fn error(&self) -> bdk_wallet::rusqlite::Error {
+        use bdk_wallet::rusqlite::Error;
+        match self {
+            Self::ColumnType(index, name, kind) => {
+                Error::InvalidColumnType(*index, name.clone(), *kind)
+            }
+            Self::Conversion(index, kind, message) => Error::FromSqlConversionFailure(
+                *index,
+                *kind,
+                Box::new(std::io::Error::other(message.clone())),
+            ),
+            Self::Integer(index, value) => Error::IntegralValueOutOfRange(*index, *value),
+            Self::Invalid => Error::InvalidQuery,
+        }
+    }
+}
+
+type Stored<T> = Result<T, StoredReadError>;
+
+fn stored<T: bdk_wallet::rusqlite::types::FromSql>(
+    row: &bdk_wallet::rusqlite::Row<'_>,
+    index: usize,
+) -> Stored<T> {
+    row.get(index).map_err(StoredReadError::from_error)
+}
+
+fn read_stored<T>(value: &Stored<T>) -> Result<&T, bdk_wallet::rusqlite::Error> {
+    value.as_ref().map_err(StoredReadError::error)
+}
+
+#[derive(Clone)]
+struct LineageRecord {
+    txid: Stored<String>,
+    context: Stored<String>,
+    state: Stored<String>,
+    address_index: Stored<Option<u32>>,
+    reused: Stored<bool>,
+}
+
+#[derive(Clone)]
+struct LabelRecord {
+    text: Stored<String>,
+    origin: Stored<String>,
+    order: usize,
+}
+
+#[derive(Default)]
+struct ProvenanceData {
+    lineage: HashMap<String, LineageRecord>,
+    lineage_order: Vec<Stored<String>>,
+    labels: HashMap<String, LabelRecord>,
+    output_labels: HashMap<String, Stored<BTreeSet<String>>>,
+    output_clusters: HashMap<String, Stored<BTreeSet<String>>>,
+    assignments: HashMap<(String, String), Vec<Stored<String>>>,
+    inputs: HashMap<String, Stored<BTreeSet<String>>>,
+    clusters: HashSet<String>,
+    links: HashSet<(String, String)>,
+    link_error: Option<StoredReadError>,
+}
+
+fn stored_sets(
+    db: &Connection,
+    sql: &str,
+) -> Result<HashMap<String, Stored<BTreeSet<String>>>, bdk_wallet::rusqlite::Error> {
+    let mut statement = db.prepare(sql)?;
+    let mut rows = statement.query([])?;
+    let mut sets: HashMap<String, Stored<BTreeSet<String>>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let Ok(key) = row.get::<_, String>(0) else {
+            continue;
+        };
+        let values = sets.entry(key).or_insert_with(|| Ok(BTreeSet::new()));
+        match (values.as_mut(), stored::<String>(row, 1)) {
+            (Ok(values), Ok(value)) => {
+                values.insert(value);
+            }
+            (_, Err(error)) => {
+                *values = Err(error);
+            }
+            (Err(_), Ok(_)) => {}
+        }
+    }
+    Ok(sets)
+}
+
+impl ProvenanceData {
+    fn load(db: &Connection) -> Result<Self, bdk_wallet::rusqlite::Error> {
+        let mut data = Self::default();
+        let mut statement = db.prepare("SELECT outpoint, source_txid, context, provenance_state, address_idx, address_reused FROM groot_output_lineage")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = stored::<String>(row, 0);
+            if let Ok(key) = &key {
+                data.lineage.insert(
+                    key.clone(),
+                    LineageRecord {
+                        txid: stored(row, 1),
+                        context: stored(row, 2),
+                        state: stored(row, 3),
+                        address_index: stored(row, 4),
+                        reused: stored(row, 5),
+                    },
+                );
+            }
+            data.lineage_order.push(key);
+        }
+        data.output_labels =
+            stored_sets(db, "SELECT outpoint, label_id FROM groot_output_provenance")?;
+        data.output_clusters =
+            stored_sets(db, "SELECT outpoint, cluster_id FROM groot_output_clusters")?;
+        data.inputs = stored_sets(db, "SELECT txid, outpoint FROM groot_transaction_inputs")?;
+        let mut statement = db.prepare(
+            "SELECT label_id, text, origin FROM groot_labels ORDER BY created_at, label_id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut order = 0;
+        while let Some(row) = rows.next()? {
+            if let Ok(id) = row.get::<_, String>(0) {
+                data.labels.insert(
+                    id,
+                    LabelRecord {
+                        text: stored(row, 1),
+                        origin: stored(row, 2),
+                        order,
+                    },
+                );
+            }
+            order += 1;
+        }
+        let mut statement = db.prepare(
+            "SELECT assignment.subject_kind, assignment.subject_id, label.label_id
+             FROM (
+               SELECT label_id, subject_kind, subject_id, assigned_at, 0 AS assignment_order FROM groot_label_assignments
+               UNION ALL
+               SELECT label_id, subject_kind, subject_id, assigned_at, position AS assignment_order FROM groot_additional_label_assignments
+             ) assignment JOIN groot_labels label ON label.label_id=assignment.label_id
+             ORDER BY assignment.subject_kind, assignment.subject_id, assignment.assignment_order, assignment.assigned_at, label.label_id"
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if let (Ok(kind), Ok(subject)) = (row.get::<_, String>(0), row.get::<_, String>(1)) {
+                data.assignments
+                    .entry((kind, subject))
+                    .or_default()
+                    .push(stored(row, 2));
+            }
+        }
+        let mut statement = db.prepare("SELECT cluster_id FROM groot_privacy_clusters")?;
+        for id in statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .flatten()
+        {
+            data.clusters.insert(id);
+        }
+        let mut statement = db.prepare("SELECT left_cluster_id, right_cluster_id FROM groot_cluster_links ORDER BY left_cluster_id, right_cluster_id")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            match (stored::<String>(row, 0), stored::<String>(row, 1)) {
+                (Ok(left), Ok(right)) => {
+                    data.links.insert((left, right));
+                }
+                (Err(error), _) | (_, Err(error)) if data.link_error.is_none() => {
+                    data.link_error = Some(error);
+                }
+                _ => {}
+            }
+        }
+        Ok(data)
+    }
+
+    fn source(&self, outpoint: &str) -> Result<SourceProvenance, bdk_wallet::rusqlite::Error> {
+        let Some(lineage) = self.lineage.get(outpoint) else {
+            return Ok(SourceProvenance::unknown());
+        };
+        let state = read_stored(&lineage.state)?;
+        let labels = self
+            .output_labels
+            .get(outpoint)
+            .map(read_stored)
+            .transpose()?
+            .cloned()
+            .unwrap_or_default();
+        let clusters = self
+            .output_clusters
+            .get(outpoint)
+            .map(read_stored)
+            .transpose()?
+            .cloned()
+            .unwrap_or_default();
+        if clusters.is_empty() || (state != "unknown" && labels.is_empty()) {
+            return Err(bdk_wallet::rusqlite::Error::InvalidQuery);
+        }
+        Ok(SourceProvenance {
+            labels,
+            clusters,
+            unknown: state == "unknown",
+        })
+    }
+
+    fn label(
+        &self,
+        id: &str,
+        origin: Option<&str>,
+    ) -> Result<Option<PermanentLabelDto>, bdk_wallet::rusqlite::Error> {
+        self.labels
+            .get(id)
+            .map(|label| {
+                Ok(PermanentLabelDto {
+                    id: id.to_owned(),
+                    text: read_stored(&label.text)?.clone(),
+                    origin: match origin {
+                        Some(origin) => origin.to_owned(),
+                        None => read_stored(&label.origin)?.clone(),
+                    },
+                })
+            })
+            .transpose()
+    }
+
+    fn subject_labels(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Vec<PermanentLabelDto>, bdk_wallet::rusqlite::Error> {
+        let origin = match kind {
+            "address" => Some("receive"),
+            "transaction_intent" | "transaction" => Some("payment"),
+            _ => None,
+        };
+        self.assignments
+            .get(&(kind.to_owned(), id.to_owned()))
+            .into_iter()
+            .flatten()
+            .filter_map(|id| match read_stored(id) {
+                Ok(id) => self.label(id, origin).transpose(),
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
+    fn record_inputs_and_links(
+        &mut self,
+        db: &Connection,
+        transaction: &bdk_wallet::bitcoin::Transaction,
+        txid: &str,
+        clusters: &BTreeSet<String>,
+        created_at: u64,
+    ) -> Result<(), bdk_wallet::rusqlite::Error> {
+        let clusters = clusters.iter().collect::<Vec<_>>();
+        for (index, left) in clusters.iter().enumerate() {
+            for right in clusters.iter().skip(index + 1) {
+                let pair = ((*left).clone(), (*right).clone());
+                if !self.links.contains(&pair) {
+                    db.execute("INSERT OR IGNORE INTO groot_cluster_links(left_cluster_id, right_cluster_id, linked_by_txid, created_at) VALUES(?1,?2,?3,?4)", params![pair.0, pair.1, txid, created_at])?;
+                    self.links.insert(pair);
+                }
+            }
+        }
+        for input in &transaction.input {
+            let outpoint = input.previous_output.to_string();
+            if !self
+                .inputs
+                .get(txid)
+                .is_some_and(|rows| rows.as_ref().is_ok_and(|rows| rows.contains(&outpoint)))
+            {
+                db.execute(
+                    "INSERT OR IGNORE INTO groot_transaction_inputs(txid, outpoint) VALUES(?1,?2)",
+                    params![txid, outpoint],
+                )?;
+                if let Ok(rows) = self
+                    .inputs
+                    .entry(txid.to_owned())
+                    .or_insert_with(|| Ok(BTreeSet::new()))
+                {
+                    rows.insert(outpoint);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn materialize(
+        &mut self,
+        db: &Connection,
+        output: OutputMaterialization<'_>,
+        reused: bool,
+    ) -> Result<(), bdk_wallet::rusqlite::Error> {
+        let mut labels = output.provenance.labels.clone();
+        labels.extend(
+            self.subject_labels("output", output.outpoint)?
+                .into_iter()
+                .map(|label| label.id),
+        );
+        let clusters = if output.clusters.is_empty() {
+            BTreeSet::from([format!("cluster-{}", output.outpoint)])
+        } else {
+            output.clusters.clone()
+        };
+        let state = match output.provenance.state {
+            ProvenanceState::Known => "known",
+            ProvenanceState::Mixed => "mixed",
+            ProvenanceState::Unknown => "unknown",
+        };
+        let unchanged = self.lineage.get(output.outpoint).is_some_and(|lineage| {
+            lineage
+                .txid
+                .as_ref()
+                .is_ok_and(|value| value == output.txid)
+                && lineage
+                    .context
+                    .as_ref()
+                    .is_ok_and(|value| value == output.context)
+                && lineage.state.as_ref().is_ok_and(|value| value == state)
+                && lineage
+                    .address_index
+                    .as_ref()
+                    .is_ok_and(|value| *value == output.address_idx)
+                && lineage.reused.as_ref().is_ok_and(|value| *value == reused)
+        }) && self
+            .output_labels
+            .get(output.outpoint)
+            .map_or(labels.is_empty(), |value| {
+                value.as_ref().is_ok_and(|value| value == &labels)
+            })
+            && self
+                .output_clusters
+                .get(output.outpoint)
+                .is_some_and(|value| value.as_ref().is_ok_and(|value| value == &clusters))
+            && labels.iter().all(|label| self.labels.contains_key(label))
+            && clusters
+                .iter()
+                .all(|cluster| self.clusters.contains(cluster));
+        if unchanged {
+            return Ok(());
+        }
+        materialize_output(db, output)?;
+        let reused = self
+            .lineage
+            .get(output.outpoint)
+            .map(|row| row.reused.clone())
+            .unwrap_or(Ok(false));
+        if !self.lineage.contains_key(output.outpoint) {
+            self.lineage_order.push(Ok(output.outpoint.to_owned()));
+        }
+        self.lineage.insert(
+            output.outpoint.to_owned(),
+            LineageRecord {
+                txid: Ok(output.txid.to_owned()),
+                context: Ok(output.context.to_owned()),
+                state: Ok(state.to_owned()),
+                address_index: Ok(output.address_idx),
+                reused,
+            },
+        );
+        self.output_labels
+            .insert(output.outpoint.to_owned(), Ok(labels));
+        self.clusters.extend(clusters.iter().cloned());
+        self.output_clusters
+            .insert(output.outpoint.to_owned(), Ok(clusters));
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
 struct OutputMaterialization<'a> {
     outpoint: &'a str,
     txid: &'a str,
@@ -791,6 +1208,7 @@ pub fn reconcile_wallet_outputs(
     db: &Connection,
     created_at: u64,
 ) -> Result<(), bdk_wallet::rusqlite::Error> {
+    let mut data = ProvenanceData::load(db)?;
     let transactions = wallet.transactions().collect::<Vec<_>>();
     let mut dependents = HashMap::<_, BTreeSet<usize>>::new();
     let mut received_addresses = HashSet::new();
@@ -829,20 +1247,14 @@ pub fn reconcile_wallet_outputs(
         let input_sources = transaction
             .input
             .iter()
-            .map(|input| source_provenance(db, &input.previous_output.to_string()))
+            .map(|input| data.source(&input.previous_output.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         if previous_sources[index].as_ref() == Some(&input_sources) {
             continue;
         }
         let derived = derive_change_provenance(&input_sources);
         previous_sources[index] = Some(input_sources);
-        record_cluster_links(db, &derived.clusters, &txid, created_at)?;
-        for input in &transaction.input {
-            db.execute(
-                "INSERT OR IGNORE INTO groot_transaction_inputs(txid, outpoint) VALUES(?1, ?2)",
-                params![txid, input.previous_output.to_string()],
-            )?;
-        }
+        data.record_inputs_and_links(db, transaction, &txid, &derived.clusters, created_at)?;
 
         for (vout, output) in transaction.output.iter().enumerate() {
             let Some((keychain, derivation_index)) =
@@ -856,7 +1268,7 @@ pub fn reconcile_wallet_outputs(
             }
             .to_string();
             if keychain == KeychainKind::External {
-                let labels = labels_for_subject(db, "address", &derivation_index.to_string())?;
+                let labels = data.subject_labels("address", &derivation_index.to_string())?;
                 let provenance = if labels.is_empty() {
                     DerivedProvenance {
                         labels: BTreeSet::new(),
@@ -872,7 +1284,7 @@ pub fn reconcile_wallet_outputs(
                 };
                 let receive_cluster =
                     BTreeSet::from([format!("cluster-address-{derivation_index}")]);
-                materialize_output(
+                data.materialize(
                     db,
                     OutputMaterialization {
                         outpoint: &outpoint,
@@ -883,9 +1295,10 @@ pub fn reconcile_wallet_outputs(
                         clusters: &receive_cluster,
                         created_at,
                     },
+                    reused_addresses.contains(&derivation_index),
                 )?;
             } else {
-                materialize_output(
+                data.materialize(
                     db,
                     OutputMaterialization {
                         outpoint: &outpoint,
@@ -896,6 +1309,7 @@ pub fn reconcile_wallet_outputs(
                         clusters: &derived.clusters,
                         created_at,
                     },
+                    false,
                 )?;
             }
         }
@@ -944,13 +1358,108 @@ fn cluster_links(db: &Connection) -> Result<Vec<(String, String)>, bdk_wallet::r
     Ok(links)
 }
 
-pub struct SummaryContext {
-    cluster_links: Vec<(String, String)>,
+pub struct SummaryContext<'db> {
+    db: &'db Connection,
+    data: ProvenanceData,
+    canonical_clusters: HashMap<String, String>,
+    payment_labels: HashMap<String, Vec<Stored<PermanentLabelDto>>>,
 }
 
-pub fn summary_context(db: &Connection) -> Result<SummaryContext, bdk_wallet::rusqlite::Error> {
+impl SummaryContext<'_> {
+    fn require_connection(&self, db: &Connection) -> Result<(), bdk_wallet::rusqlite::Error> {
+        if !std::ptr::eq(self.db, db) {
+            return Err(bdk_wallet::rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    fn canonical_cluster(&self, cluster: &str) -> String {
+        self.canonical_clusters
+            .get(cluster)
+            .cloned()
+            .unwrap_or_else(|| cluster.to_owned())
+    }
+
+    fn cluster_count(&self, clusters: &BTreeSet<String>) -> usize {
+        clusters
+            .iter()
+            .map(|cluster| {
+                self.canonical_clusters
+                    .get(cluster)
+                    .map(String::as_str)
+                    .unwrap_or(cluster)
+            })
+            .collect::<HashSet<_>>()
+            .len()
+    }
+}
+
+pub fn summary_context(db: &Connection) -> Result<SummaryContext<'_>, bdk_wallet::rusqlite::Error> {
+    let data = ProvenanceData::load(db)?;
+    if let Some(error) = &data.link_error {
+        return Err(error.error());
+    }
+    let mut cluster_links = data.links.iter().cloned().collect::<Vec<_>>();
+    cluster_links.sort();
+    let mut adjacency = HashMap::<String, Vec<String>>::new();
+    for (left, right) in &cluster_links {
+        adjacency
+            .entry(left.clone())
+            .or_default()
+            .push(right.clone());
+        adjacency
+            .entry(right.clone())
+            .or_default()
+            .push(left.clone());
+    }
+    let mut canonical_clusters = HashMap::new();
+    for start in adjacency.keys() {
+        if canonical_clusters.contains_key(start) {
+            continue;
+        }
+        let mut component = BTreeSet::new();
+        let mut pending = vec![start.clone()];
+        while let Some(cluster) = pending.pop() {
+            if !component.insert(cluster.clone()) {
+                continue;
+            }
+            if let Some(neighbors) = adjacency.get(&cluster) {
+                pending.extend(neighbors.iter().cloned());
+            }
+        }
+        if let Some(canonical) = component.first().cloned() {
+            for cluster in component {
+                canonical_clusters.insert(cluster, canonical.clone());
+            }
+        }
+    }
+    let mut payment_labels: HashMap<String, Vec<Stored<PermanentLabelDto>>> = HashMap::new();
+    let mut statement = db.prepare(
+        "SELECT proposal.txid, label.label_id, label.text, 'payment'
+         FROM groot_proposals proposal
+         JOIN groot_label_assignments assignment ON assignment.subject_kind='transaction_intent' AND assignment.subject_id=proposal.proposal_id
+         JOIN groot_labels label ON label.label_id=assignment.label_id
+         WHERE proposal.status='broadcast' AND proposal.txid IS NOT NULL"
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        if let Ok(txid) = row.get::<_, String>(0) {
+            let label = (|| {
+                Ok(PermanentLabelDto {
+                    id: row.get(1)?,
+                    text: row.get(2)?,
+                    origin: row.get(3)?,
+                })
+            })()
+            .map_err(StoredReadError::from_error);
+            payment_labels.entry(txid).or_default().push(label);
+        }
+    }
     Ok(SummaryContext {
-        cluster_links: cluster_links(db)?,
+        db,
+        data,
+        canonical_clusters,
+        payment_labels,
     })
 }
 
@@ -965,65 +1474,45 @@ pub fn output_summary(
 pub fn output_summary_with_context(
     db: &Connection,
     outpoint: &str,
-    summary_context: &SummaryContext,
+    context: &SummaryContext<'_>,
 ) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
-    let lineage = db
-        .query_row(
-            "SELECT context, provenance_state, address_reused, source_txid FROM groot_output_lineage WHERE outpoint = ?1",
-            params![outpoint],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, bool>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((context, state, address_reused, source_transaction_id)) = lineage else {
+    context.require_connection(db)?;
+    let Some(lineage) = context.data.lineage.get(outpoint) else {
         return Ok(ProvenanceSummaryDto::unknown("unknown"));
     };
-    let labels = {
-        let mut statement = db.prepare(
-            "SELECT label.label_id, label.text, 'receive'
-             FROM groot_output_provenance provenance
-             JOIN groot_labels label ON label.label_id = provenance.label_id
-             WHERE provenance.outpoint = ?1 ORDER BY label.created_at, label.label_id",
-        )?;
-        let labels = statement
-            .query_map(params![outpoint], |row| {
-                Ok(PermanentLabelDto {
-                    id: row.get(0)?,
-                    text: row.get(1)?,
-                    origin: row.get(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        labels
-    };
-    let clusters = source_provenance(db, outpoint)?.clusters;
-    let source_intent_label = payment_label_for_txid(db, &source_transaction_id)?;
-    let source_outpoints = {
-        let mut statement = db.prepare(
-            "SELECT outpoint FROM groot_transaction_inputs WHERE txid = ?1 ORDER BY outpoint",
-        )?;
-        let rows = statement
-            .query_map(params![source_transaction_id], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
-    };
+    let presentation = read_stored(&lineage.context)?.clone();
+    let state = read_stored(&lineage.state)?;
+    let address_reused = *read_stored(&lineage.reused)?;
+    let source_transaction_id = read_stored(&lineage.txid)?.clone();
+    let mut labels = Vec::new();
+    if let Some(ids) = context.data.output_labels.get(outpoint) {
+        for id in read_stored(ids)? {
+            if let Some(label) = context.data.label(id, Some("receive"))? {
+                labels.push(label);
+            }
+        }
+    }
+    labels.sort_by_key(|label| context.data.labels.get(&label.id).map(|row| row.order));
+    let clusters = context.data.source(outpoint)?.clusters;
+    let source_intent_label =
+        payment_label_for_txid_with_context(db, &source_transaction_id, context)?;
+    let source_outpoints = context
+        .data
+        .inputs
+        .get(&source_transaction_id)
+        .map(read_stored)
+        .transpose()?
+        .map(|inputs| inputs.iter().cloned().collect())
+        .unwrap_or_default();
     Ok(ProvenanceSummaryDto {
         state: match state.as_str() {
             "known" => ProvenanceState::Known,
             "mixed" => ProvenanceState::Mixed,
             _ => ProvenanceState::Unknown,
         },
-        context,
+        context: presentation,
         labels,
-        cluster_count: connected_cluster_count(&clusters, &summary_context.cluster_links),
+        cluster_count: context.cluster_count(&clusters),
         address_reused,
         source_transaction_id: Some(source_transaction_id),
         source_intent_label,
@@ -1035,13 +1524,47 @@ pub fn funding_summary(
     db: &Connection,
     outpoints: &[String],
 ) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
-    funding_summary_with_context(db, outpoints, &summary_context(db)?)
+    funding_summary_indexed(db, outpoints, &cluster_links(db)?)
 }
 
 pub fn funding_summary_with_context(
     db: &Connection,
     outpoints: &[String],
-    context: &SummaryContext,
+    context: &SummaryContext<'_>,
+) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
+    context.require_connection(db)?;
+    let sources = outpoints
+        .iter()
+        .map(|outpoint| context.data.source(outpoint))
+        .collect::<Result<Vec<_>, _>>()?;
+    let derived = derive_change_provenance(&sources);
+    let labels = derived
+        .labels
+        .iter()
+        .filter_map(|id| context.data.label(id, Some("receive")).transpose())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ProvenanceSummaryDto {
+        state: derived.state,
+        context: "funding".to_owned(),
+        labels,
+        cluster_count: context.cluster_count(&derived.clusters),
+        address_reused: outpoints.iter().any(|outpoint| {
+            context
+                .data
+                .lineage
+                .get(outpoint)
+                .is_some_and(|row| row.reused.as_ref().copied().unwrap_or(false))
+        }),
+        source_transaction_id: None,
+        source_intent_label: None,
+        source_outpoints: Vec::new(),
+    })
+}
+
+fn funding_summary_indexed(
+    db: &Connection,
+    outpoints: &[String],
+    links: &[(String, String)],
 ) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
     let sources = outpoints
         .iter()
@@ -1071,7 +1594,7 @@ pub fn funding_summary_with_context(
         state: derived.state,
         context: "funding".to_owned(),
         labels,
-        cluster_count: connected_cluster_count(&derived.clusters, &context.cluster_links),
+        cluster_count: connected_cluster_count(&derived.clusters, links),
         address_reused: outpoints.iter().any(|outpoint| {
             db.query_row(
                 "SELECT address_reused FROM groot_output_lineage WHERE outpoint = ?1",
@@ -1102,34 +1625,52 @@ pub fn transaction_funding_summary(
     funding_summary(db, &outpoints)
 }
 
+pub fn transaction_funding_summary_with_context(
+    db: &Connection,
+    txid: &str,
+    context: &SummaryContext<'_>,
+) -> Result<ProvenanceSummaryDto, bdk_wallet::rusqlite::Error> {
+    context.require_connection(db)?;
+    if context.data.inputs.get(txid).is_some_and(Result::is_err) {
+        return transaction_funding_summary(db, txid);
+    }
+    let outpoints = context
+        .data
+        .inputs
+        .get(txid)
+        .map(read_stored)
+        .transpose()?
+        .map(|inputs| inputs.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    funding_summary_with_context(db, &outpoints, context)
+}
+
 pub fn coin_privacy_map(
     db: &Connection,
 ) -> Result<HashMap<String, CoinPrivacy>, bdk_wallet::rusqlite::Error> {
-    let links = cluster_links(db)?;
-    let outpoints = {
-        let mut statement =
-            db.prepare("SELECT outpoint, address_reused FROM groot_output_lineage")?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
-    };
-    outpoints
-        .into_iter()
-        .map(|(outpoint, address_reused)| {
-            let mut source = source_provenance(db, &outpoint)?;
-            source.clusters = source
-                .clusters
-                .iter()
-                .map(|cluster| canonical_cluster_id(cluster, &links))
-                .collect();
+    let context = summary_context(db)?;
+    context
+        .data
+        .lineage_order
+        .iter()
+        .map(|outpoint| {
+            let outpoint = read_stored(outpoint)?;
+            let lineage = context
+                .data
+                .lineage
+                .get(outpoint)
+                .ok_or(bdk_wallet::rusqlite::Error::InvalidQuery)?;
+            let address_reused = *read_stored(&lineage.reused)?;
+            let source = context.data.source(outpoint)?;
             Ok((
-                outpoint,
+                outpoint.clone(),
                 CoinPrivacy {
                     label_ids: source.labels,
-                    cluster_ids: source.clusters,
+                    cluster_ids: source
+                        .clusters
+                        .iter()
+                        .map(|cluster| context.canonical_cluster(cluster))
+                        .collect(),
                     unknown: source.unknown,
                     address_reused,
                 },
@@ -1138,6 +1679,7 @@ pub fn coin_privacy_map(
         .collect()
 }
 
+#[cfg(test)]
 fn canonical_cluster_id(cluster_id: &str, links: &[(String, String)]) -> String {
     let mut seen = BTreeSet::from([cluster_id.to_owned()]);
     let mut pending = vec![cluster_id.to_owned()];
@@ -1223,6 +1765,95 @@ mod tests {
         )
         .unwrap();
         db
+    }
+
+    #[test]
+    fn repeated_label_reads_keep_fresh_transaction_views_and_subject_isolation() {
+        for cache_capacity in [0, 16] {
+            let mut db = database();
+            init_schema(&db).unwrap();
+            db.set_prepared_statement_cache_capacity(cache_capacity);
+            let read = |db: &Connection, kind: &str, id: &str| {
+                labels_for_subject(db, kind, id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|label| (label.text, label.origin))
+                    .collect::<Vec<_>>()
+            };
+            assert!(read(&db, "address", "same-id").is_empty());
+            let transaction = db.transaction().unwrap();
+            assign_labels(
+                &transaction,
+                &["First".to_owned(), "Second".to_owned()],
+                LabelOrigin::Receive,
+                "address",
+                "same-id",
+                1,
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            let expected = vec![
+                ("First".to_owned(), "receive".to_owned()),
+                ("Second".to_owned(), "receive".to_owned()),
+            ];
+            assert_eq!(read(&db, "address", "same-id"), expected);
+            assert!(read(&db, "transaction", "same-id").is_empty());
+            assign_new_label(
+                &db,
+                "Payment",
+                LabelOrigin::Payment,
+                "transaction",
+                "same-id",
+                2,
+            )
+            .unwrap();
+            assert_eq!(
+                read(&db, "transaction", "same-id"),
+                vec![("Payment".to_owned(), "payment".to_owned())]
+            );
+            assert!(read(&db, "address", "other-id").is_empty());
+            assert_eq!(read(&db, "address", "same-id"), expected);
+
+            let transaction = db.transaction().unwrap();
+            assign_new_label(
+                &transaction,
+                "Uncommitted",
+                LabelOrigin::Receive,
+                "address",
+                "temporary",
+                3,
+            )
+            .unwrap();
+            assert_eq!(read(&transaction, "address", "temporary").len(), 1);
+            transaction.rollback().unwrap();
+            assert!(read(&db, "address", "temporary").is_empty());
+
+            let other = database();
+            init_schema(&other).unwrap();
+            assign_new_label(
+                &other,
+                "Other wallet",
+                LabelOrigin::Receive,
+                "address",
+                "same-id",
+                1,
+            )
+            .unwrap();
+            assert_eq!(
+                read(&other, "address", "same-id"),
+                vec![("Other wallet".to_owned(), "receive".to_owned())]
+            );
+            assert_eq!(read(&db, "address", "same-id"), expected);
+
+            db.execute_batch("DROP TABLE groot_additional_label_assignments")
+                .unwrap();
+            assert!(labels_for_subject(&db, "address", "same-id").is_err());
+            init_schema(&db).unwrap();
+            assert_eq!(
+                read(&db, "address", "same-id"),
+                vec![("First".to_owned(), "receive".to_owned())]
+            );
+        }
     }
 
     #[test]

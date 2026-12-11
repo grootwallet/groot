@@ -2,20 +2,15 @@ use super::*;
 
 #[tauri::command]
 pub async fn tx_proposals(app: AppHandle) -> ApiResult<Vec<PaymentProposalDto>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let _operation = operation_guard(&state)?;
-        require_unlocked(&app, &state)?;
-        let mut db = open_db(&app)?;
-        let wallet = load_wallet(&mut db)?;
-        let proposal_ids = active_payment_proposal_ids(&db)?;
+    with_selected_proposal_db(app, false, |_, db| {
+        let wallet = load_wallet(db)?;
+        let proposal_ids = active_payment_proposal_ids(db)?;
         proposal_ids
             .iter()
-            .map(|proposal_id| load_payment_proposal_dto(&db, &wallet, proposal_id))
+            .map(|proposal_id| load_payment_proposal_dto(db, &wallet, proposal_id))
             .collect()
     })
     .await
-    .map_err(internal)?
 }
 
 #[tauri::command]
@@ -665,6 +660,7 @@ pub async fn rbf_acceleration_quote(
         let mut transaction = db.transaction().map_err(internal)?;
         let frozen = frozen_outpoints(&transaction)?;
         let mut wallet = load_wallet_transaction(&mut transaction)?;
+        ensure_rbf_original_reviewed(&transaction, &wallet, txid)?;
         let (quote, psbt) = quote_rbf(
             &mut wallet,
             txid,
@@ -1207,6 +1203,10 @@ pub(crate) fn prepare_persisted_multisig_acceleration(
     parent_fee: Option<Amount>,
     rate_policy: AccelerationRatePolicy,
 ) -> ApiResult<MultisigProposalDto> {
+    if method == AccelerationMethod::Rbf {
+        let wallet = load_wallet(db)?;
+        ensure_rbf_original_reviewed(db, &wallet, txid)?;
+    }
     if let Some(proposal_id) = active_acceleration_proposal_id(db, &txid, method)? {
         return load_multisig_proposal(db, metadata, &proposal_id);
     }
@@ -1323,8 +1323,11 @@ fn tx_acceleration_prepare_blocking(
         .map_err(|_| api_error("acceleration_unavailable", "Enter a valid transaction ID."))?;
     let (applied, _rate) = validate_fee_rate(&fee_rate)?;
     let mut db = open_db(&app)?;
+    let wallet = load_wallet(&mut db)?;
+    if method == AccelerationMethod::Rbf {
+        ensure_rbf_original_reviewed(&db, &wallet, txid)?;
+    }
     if let Some(proposal_id) = active_acceleration_proposal_id(&db, &txid, method)? {
-        let wallet = load_wallet(&mut db)?;
         let proposal = load_payment_proposal_dto(&db, &wallet, &proposal_id)?;
         if let Ok(pending) = load_single_proposal(&db, &proposal_id) {
             state
@@ -1335,7 +1338,6 @@ fn tx_acceleration_prepare_blocking(
         }
         return Ok(proposal);
     }
-    let wallet = load_wallet(&mut db)?;
     let original = snapshot_from(&wallet, &db, None, false, None)?
         .transactions
         .into_iter()

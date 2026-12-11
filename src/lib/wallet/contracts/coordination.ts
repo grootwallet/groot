@@ -28,6 +28,8 @@ export type PairingResponse = {
   awaitingFinalPolicy: boolean;
 };
 
+export type PendingMobileBackupOutcome = { cancelled: boolean; verified: boolean };
+
 export type PendingMobilePairing = {
   sessionId: string;
 };
@@ -82,6 +84,10 @@ export interface WalletCoordinationPort {
   cancelPairing(sessionId: string): Promise<void>;
   decodePairingInvitation(frames: string[]): Promise<DecodedPairingInvitation>;
   pendingMobilePairings(): Promise<PendingMobilePairing[]>;
+  revealPendingMobilePairingBackup(
+    sessionId: string,
+    credential: string
+  ): Promise<PendingMobileBackupOutcome>;
   resumePairingOnMobile(sessionId: string, credential: string): Promise<PairingResponse>;
   awaitFinalPairingPolicy(sessionId: string, credential: string): Promise<void>;
   acceptPairingOnMobile(

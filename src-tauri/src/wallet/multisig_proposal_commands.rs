@@ -296,7 +296,8 @@ pub async fn multisig_policy_renewal_prepare(
         )
     })?;
     let metadata = read_multisig_metadata(&app)?;
-    let delayed_policy = selected_delayed_policy_context(&app)?.ok_or_else(|| {
+    let policy = MultisigOperationPolicy::new(&metadata);
+    let delayed_policy = delayed_policy_context_with_policy(&policy)?.ok_or_else(|| {
         api_error(
             "unknown_spending_path",
             "Protection renewal is available only for a verified Recovery or Inheritance wallet.",
@@ -379,7 +380,7 @@ pub async fn multisig_policy_renewal_prepare(
     wallet.persist(&mut transaction).map_err(internal)?;
     drop(wallet);
     transaction.commit().map_err(internal)?;
-    load_multisig_proposal(&mut db, &metadata, &proposal_id)
+    load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)
     })
     .await
     .map_err(internal)?
@@ -486,7 +487,8 @@ pub async fn multisig_delayed_spend_prepare(
         )
     })?;
     let metadata = read_multisig_metadata(&app)?;
-    let delayed_policy = selected_delayed_policy_context(&app)?.ok_or_else(|| {
+    let policy = MultisigOperationPolicy::new(&metadata);
+    let delayed_policy = delayed_policy_context_with_policy(&policy)?.ok_or_else(|| {
         api_error(
             "unknown_spending_path",
             "Recovery-key spending is available only for a verified delayed policy.",
@@ -521,16 +523,16 @@ pub async fn multisig_delayed_spend_prepare(
         })?;
         let index = path_index.unwrap_or(1);
         if index == 0 { return Err(api_error("unknown_spending_path", "Choose a delayed path for this payment.")); }
-        let analysis = verified_analysis(&metadata)?;
-        let details = path_details(&metadata, &analysis, index, (coin.confirmations > 0).then_some(coin.confirmations), true, false)?;
+        let analysis = policy.analysis()?.ok_or_else(|| internal("Missing verified policy analysis"))?;
+        let details = path_details(&metadata, analysis, index, (coin.confirmations > 0).then_some(coin.confirmations), true, false)?;
         if !details.available { return Err(api_error("immature_spending_path", details.reason.unwrap_or("The selected path is unavailable."))); }
         let psbt = if matches!(metadata.recovery_template, Some(RecoveryTemplate::Recovery { .. })) {
             build_delayed_policy_sweep(&mut wallet, selected, &destination, rate)?
         } else {
-            build_named_policy_sweep(&mut wallet, &metadata, index, selected, &destination, rate)?
+            build_named_policy_sweep_with_analysis(&mut wallet, &metadata, analysis, index, selected, &destination, rate)?
         };
-        if selected_delayed_index(&analysis, &psbt)? != index { return Err(api_error("proposal_mismatch", "The transaction selected a different spending path.")); }
-        validate_named_path_current(&wallet, &transaction, &metadata, &psbt, index)?;
+        if selected_delayed_index(analysis, &psbt)? != index { return Err(api_error("proposal_mismatch", "The transaction selected a different spending path.")); }
+        validate_named_path_with_analysis(&wallet, &transaction, &metadata, analysis, &psbt, index)?;
     if psbt.unsigned_tx.input.len() != 1 || psbt.unsigned_tx.output.len() != 1 {
         return Err(api_error(
             "proposal_mismatch",
@@ -568,7 +570,7 @@ pub async fn multisig_delayed_spend_prepare(
     wallet.persist(&mut transaction).map_err(internal)?;
     drop(wallet);
     transaction.commit().map_err(internal)?;
-    load_multisig_proposal(&mut db, &metadata, &proposal_id)
+    load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)
     })
     .await
     .map_err(internal)?
@@ -689,13 +691,10 @@ fn multisig_tx_max_spend_blocking(
 }
 #[tauri::command]
 pub async fn multisig_proposals(app: AppHandle) -> ApiResult<Vec<MultisigProposalDto>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let _operation = operation_guard(&state)?;
-        require_unlocked(&app, &state)?;
-        let metadata = read_multisig_metadata(&app)?;
-        let mut db = open_multisig_db(&app)?;
-        let wallet = load_wallet(&mut db)?;
+    with_selected_proposal_db(app, true, |app, db| {
+        let metadata = read_multisig_metadata(app)?;
+        let policy = MultisigOperationPolicy::new(&metadata);
+        let wallet = load_wallet(db)?;
         let mut statement = db.prepare(
             "SELECT proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at, selection_strategy, fee_difference_vs_private FROM groot_proposals WHERE status IN ('collecting','ready') ORDER BY created_at DESC",
         ).map_err(internal)?;
@@ -718,12 +717,11 @@ pub async fn multisig_proposals(app: AppHandle) -> ApiResult<Vec<MultisigProposa
             .map_err(internal)?;
         rows.map(|row| {
             row.map_err(internal)
-                .and_then(|row| proposal_dto(row, &metadata, &wallet, &db))
+                .and_then(|row| proposal_dto_with_policy(row, &policy, &wallet, db))
         })
         .collect()
     })
     .await
-    .map_err(internal)?
 }
 
 pub(crate) fn import_multisig_proposal(
@@ -742,12 +740,23 @@ pub(crate) fn import_multisig_proposal_in_db(
     proposal_id: &str,
     signed_psbt: &str,
 ) -> ApiResult<MultisigProposalDto> {
-    let current = load_multisig_proposal(db, metadata, proposal_id)?;
+    let policy = MultisigOperationPolicy::new(metadata);
+    import_multisig_proposal_with_policy(db, &policy, proposal_id, signed_psbt)
+}
+
+fn import_multisig_proposal_with_policy(
+    db: &mut Connection,
+    policy: &MultisigOperationPolicy<'_>,
+    proposal_id: &str,
+    signed_psbt: &str,
+) -> ApiResult<MultisigProposalDto> {
+    let metadata = policy.metadata();
+    let current = load_multisig_proposal_with_policy(db, policy, proposal_id)?;
     require_available_proposal_inputs(&current)?;
     let original_encoded = current.psbt.clone();
     let mut original = decode_psbt(&original_encoded).map_err(proposal_api_error)?;
     let imported = decode_psbt(signed_psbt).map_err(proposal_api_error)?;
-    let signing = proposal_signing_context(db, metadata, proposal_id)?;
+    let signing = proposal_signing_context_with_policy(db, policy, proposal_id)?;
     if let Some(index) = signing.path_index.filter(|index| *index > 0) {
         let wallet = load_wallet(db)?;
         let analysis = signing
@@ -793,16 +802,28 @@ pub(crate) fn import_multisig_proposal_in_db(
             "The proposal changed while signatures were being merged. Reload it and try again.",
         ));
     }
-    load_multisig_proposal(db, metadata, proposal_id)
+    load_multisig_proposal_with_policy(db, policy, proposal_id)
 }
 
+#[cfg(test)]
 pub(crate) fn finalized_multisig_proposal_transaction(
     db: &mut Connection,
     metadata: &MultisigWalletDto,
     proposal_id: &str,
     reviewed_psbt: &str,
 ) -> ApiResult<Transaction> {
-    let proposal = load_multisig_proposal(db, metadata, proposal_id)?;
+    let policy = MultisigOperationPolicy::new(metadata);
+    finalized_multisig_proposal_transaction_with_policy(db, &policy, proposal_id, reviewed_psbt)
+}
+
+fn finalized_multisig_proposal_transaction_with_policy(
+    db: &mut Connection,
+    policy: &MultisigOperationPolicy<'_>,
+    proposal_id: &str,
+    reviewed_psbt: &str,
+) -> ApiResult<Transaction> {
+    let metadata = policy.metadata();
+    let proposal = load_multisig_proposal_with_policy(db, policy, proposal_id)?;
     require_available_proposal_inputs(&proposal)?;
     require_reviewed_psbt_unchanged(
         &proposal.psbt,
@@ -811,7 +832,7 @@ pub(crate) fn finalized_multisig_proposal_transaction(
     )?;
     let mut psbt = decode_psbt(&proposal.psbt).map_err(proposal_api_error)?;
     let wallet = load_wallet(db)?;
-    let signing = proposal_signing_context(db, metadata, proposal_id)?;
+    let signing = proposal_signing_context_with_policy(db, policy, proposal_id)?;
     if let Some(index) = signing.path_index.filter(|index| *index > 0) {
         let analysis = signing
             .policy_analysis
@@ -889,15 +910,15 @@ pub async fn multisig_proposal_import(
 
         require_unlocked(&app, &state)?;
         let metadata = read_multisig_metadata(&app)?;
+        let policy = MultisigOperationPolicy::new(&metadata);
         let mut db = open_multisig_db(&app)?;
-        let current = load_multisig_proposal(&mut db, &metadata, &proposal_id)?;
+        let current = load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)?;
         require_reviewed_psbt_unchanged(
             &current.psbt,
             &reviewed_psbt,
             "The proposal changed after review. Reload it before importing a signature.",
         )?;
-        drop(db);
-        import_multisig_proposal(&app, &proposal_id, &signed_psbt)
+        import_multisig_proposal_with_policy(&mut db, &policy, &proposal_id, &signed_psbt)
     })
     .await
     .map_err(internal)?
@@ -924,8 +945,9 @@ pub async fn multisig_proposal_discard_signature(
 
     require_unlocked(&app, &state)?;
     let metadata = read_multisig_metadata(&app)?;
+    let policy = MultisigOperationPolicy::new(&metadata);
     let mut db = open_multisig_db(&app)?;
-    let current = load_multisig_proposal(&mut db, &metadata, &proposal_id)?;
+    let current = load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)?;
     require_reviewed_psbt_unchanged(
         &current.psbt,
         &reviewed_psbt,
@@ -938,7 +960,7 @@ pub async fn multisig_proposal_discard_signature(
             "The selected signer does not belong to this wallet. No signatures were changed.",
         )
     })?;
-    let signing = proposal_signing_context(&db, &metadata, &proposal_id)?;
+    let signing = proposal_signing_context_with_policy(&db, &policy, &proposal_id)?;
     let mut psbt = decode_psbt(&current.psbt).map_err(proposal_api_error)?;
     let progress =
         discard_signer_signature(&mut psbt, signer, &signing.fingerprints, signing.required)
@@ -965,7 +987,7 @@ pub async fn multisig_proposal_discard_signature(
             "The proposal changed while the signature was being discarded. Reload it and try again.",
         ));
     }
-    load_multisig_proposal(&mut db, &metadata, &proposal_id)
+    load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)
     })
     .await
     .map_err(internal)?
@@ -997,14 +1019,20 @@ pub async fn hardware_sign_multisig(
     let metadata = read_multisig_metadata(&app)?;
     require_hwi_supported_multisig_policy(&metadata)?;
     let mut db = open_multisig_db(&app)?;
-    let proposal = load_multisig_proposal(&mut db, &metadata, &proposal_id)?;
-    require_available_proposal_inputs(&proposal)?;
-    require_reviewed_psbt_unchanged(
-        &proposal.psbt,
-        &reviewed_psbt,
-        "The proposal changed after review. Reload it before signing.",
-    )?;
-    let signing = proposal_signing_context(&db, &metadata, &proposal_id)?;
+    let (proposal, signing) = {
+        // Drop the borrowed policy scope before device I/O. The returned
+        // signature is imported through a fresh metadata/validation scope.
+        let policy = MultisigOperationPolicy::new(&metadata);
+        let proposal = load_multisig_proposal_with_policy(&mut db, &policy, &proposal_id)?;
+        require_available_proposal_inputs(&proposal)?;
+        require_reviewed_psbt_unchanged(
+            &proposal.psbt,
+            &reviewed_psbt,
+            "The proposal changed after review. Reload it before signing.",
+        )?;
+        let signing = proposal_signing_context_with_policy(&db, &policy, &proposal_id)?;
+        (proposal, signing)
+    };
     let policy_verifications = signer_policy_verification_rows(&db)?;
     drop(db);
     let reviewed_hardware_psbt = decode_psbt(&proposal.psbt).map_err(proposal_api_error)?;
@@ -1157,16 +1185,17 @@ pub async fn multisig_proposal_broadcast(
         record_auth_result(&app, &state, &credential_result)?;
         credential_result?;
         let metadata = read_multisig_metadata(&app)?;
+        let policy = MultisigOperationPolicy::new(&metadata);
         let mut db = open_multisig_db(&app)?;
-        let transaction = finalized_multisig_proposal_transaction(
+        let transaction = finalized_multisig_proposal_transaction_with_policy(
             &mut db,
-            &metadata,
+            &policy,
             &proposal_id,
             &reviewed_psbt,
         )?;
         let txid = broadcast_transaction(&app, &state, &db, &proposal_id, &transaction)?;
         Ok(accepted_broadcast_result(txid, || {
-            let delayed_policy = delayed_policy_context(&metadata)?;
+            let delayed_policy = delayed_policy_context_with_policy(&policy)?;
             let snapshot = commit_multisig_broadcast(
                 &mut db,
                 &transaction,
@@ -1294,6 +1323,7 @@ pub async fn multisig_create(
     network_setup_source_wallet_id: Option<String>,
 ) -> ApiResult<MultisigCreationDto> {
     let credential = Zeroizing::new(credential);
+    coordination_commands::require_new_multisig_without_phone_signer(&policy.cosigners)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _operation = operation_guard(&state)?;

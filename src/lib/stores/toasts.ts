@@ -7,6 +7,7 @@ export type Toast = {
   description?: string;
   tone?: 'default' | 'success' | 'warning' | 'danger';
   action?: ToastAction;
+  group?: string;
 };
 export const toasts = writable<Toast[]>([]);
 let nextToastId = 0;
@@ -28,7 +29,10 @@ export function toast(input: Omit<Toast, 'id'>) {
   if (duplicate) return;
 
   const id = ++nextToastId;
-  toasts.update((items) => [...items, { ...input, id }]);
+  toasts.update((items) => [
+    ...items.filter((item) => !input.group || item.group !== input.group),
+    { ...input, id }
+  ]);
   setTimeout(
     () => toasts.update((items) => items.filter((item) => item.id !== id)),
     input.action ? 8_000 : 4_200
@@ -37,4 +41,8 @@ export function toast(input: Omit<Toast, 'id'>) {
 
 export function dismissToast(id: number) {
   toasts.update((items) => items.filter((item) => item.id !== id));
+}
+
+export function dismissToastGroup(group: string) {
+  toasts.update((items) => items.filter((item) => item.group !== group));
 }

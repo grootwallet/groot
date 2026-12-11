@@ -34,3 +34,5 @@ Payjoin's external input remains parsed at the native boundary and cannot accide
 - PDK final-version sender and receiver interoperability; encrypted event-log corruption/replay tests; OHTTP retry non-reuse evidence; hostile proposal corpus; hardware-wallet signing and restart; explicit fallback UX; security review.
 
 References: #7, #10.
+
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions above remain recorded.

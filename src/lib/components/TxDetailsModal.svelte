@@ -8,7 +8,7 @@
   import { copyText } from '$lib/clipboard';
   import { defaultConfig, transactionExplorerUrl } from '$lib/config';
   import Amount from './Amount.svelte';
-  import { toast } from '$lib/stores/toasts';
+  import { dismissToastGroup, toast } from '$lib/stores/toasts';
   import type { Transaction } from '$lib/types';
   import { compactAddress, compactIdentifier } from '$lib/address-display';
   import ReadableAddress from './ReadableAddress.svelte';
@@ -52,7 +52,7 @@
   );
 
   $effect(() => {
-    transaction?.id;
+    if (transaction?.id) dismissToastGroup('transaction-broadcast');
     showAddress = false;
     showMore = false;
     txidCopied = false;
@@ -380,10 +380,20 @@
             variant="secondary"
             href={`${multisig ? '/multisig/send' : '/send'}?accelerate=rbf&txid=${transaction.id}`}
             ><ArrowUp size={15} />{translate($locale, 'Increase fee (RBF)')}</Button
-          >{/if}{#if canSpendOutput}<Button
+          >{/if}{#if canSpendOutput && transaction.direction === 'received'}<details
+            class="receipt-speed-up"
+          >
+            <summary>{translate($locale, 'Speed up confirmation')}</summary>
+            <p>{translate($locale, 'Review the additional network fee before signing.')}</p>
+            <Button
+              variant="secondary"
+              href={`${multisig ? '/multisig/send' : '/send'}?accelerate=cpfp&txid=${transaction.id}`}
+              ><Layers size={15} />{translate($locale, 'Review additional fee')}</Button
+            >
+          </details>{:else if canSpendOutput}<Button
             variant="secondary"
             href={`${multisig ? '/multisig/send' : '/send'}?accelerate=cpfp&txid=${transaction.id}`}
-            ><Layers size={15} />{translate($locale, 'Spend output (CPFP)')}</Button
+            ><Layers size={15} />{translate($locale, 'Speed up confirmation')}</Button
           >{/if}
       </div>{/if}
   {/if}
@@ -619,6 +629,25 @@
   }
   .transaction-acceleration-actions :global(.button > svg) {
     flex: 0 0 auto;
+  }
+  .receipt-speed-up {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--border);
+  }
+  .receipt-speed-up summary {
+    padding-block: 12px;
+    color: var(--link);
+    font-size: var(--font-size-meta);
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .receipt-speed-up p {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: var(--font-size-meta);
+  }
+  .receipt-speed-up :global(.button) {
+    margin-bottom: 12px;
   }
 
   @media (max-width: 760px) {

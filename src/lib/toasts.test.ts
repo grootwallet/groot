@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { dismissToast, toast, toasts } from './stores/toasts';
+import { dismissToast, dismissToastGroup, toast, toasts } from './stores/toasts';
 
 describe('toast notifications', () => {
   beforeEach(() => {
@@ -48,5 +48,32 @@ describe('toast notifications', () => {
     toast({ title: 'Backup saved', action: { label: 'Show', run: () => undefined } });
 
     expect(get(toasts)).toHaveLength(4);
+  });
+
+  it('keeps the latest grouped notice until dismissal without expiring it early', () => {
+    toast({
+      title: 'Transaction broadcast',
+      description: 'Remaining balance: 200 sats',
+      tone: 'success',
+      group: 'transaction-broadcast'
+    });
+    vi.advanceTimersByTime(1_000);
+    toast({
+      title: 'Transaction broadcast',
+      description: 'Remaining balance: 100 sats',
+      tone: 'success',
+      group: 'transaction-broadcast'
+    });
+    toast({ title: 'Address copied', tone: 'success' });
+
+    expect(get(toasts).map((item) => item.title)).toEqual([
+      'Transaction broadcast',
+      'Address copied'
+    ]);
+    vi.advanceTimersByTime(3_200);
+    expect(get(toasts).some((item) => item.group === 'transaction-broadcast')).toBe(true);
+
+    dismissToastGroup('transaction-broadcast');
+    expect(get(toasts).map((item) => item.title)).toEqual(['Address copied']);
   });
 });

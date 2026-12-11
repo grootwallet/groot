@@ -8,6 +8,7 @@ export type WalletNotificationPresentation = {
   description?: string;
   tone?: 'default' | 'success' | 'warning' | 'danger';
   action?: { label: string; run: () => void | Promise<void> };
+  group?: string;
 };
 
 export function coalesceNotificationEvents(events: WalletEvent[]): WalletEvent[] {
@@ -94,7 +95,8 @@ export function walletEventPresentation(
           balance: formatAmount(event.balance, denomination),
           unit
         }),
-        tone: 'success'
+        tone: 'success',
+        group: 'transaction-broadcast'
       };
     case 'policy_approaching_maturity':
       return {

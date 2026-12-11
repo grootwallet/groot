@@ -110,6 +110,46 @@ test('local font failure never blocks balance, navigation, or editable payment f
   );
 });
 
+test('settings language icon aligns with the shared setting-row grid', async ({
+  page
+}, testInfo) => {
+  await page.goto('/settings');
+  await settled(page);
+  const languageRow = page.locator('.language-setting-row');
+  const themeRow = page.locator('.setting-row').filter({
+    has: page.getByText('Theme', { exact: true })
+  });
+  const languageIcon = await languageRow.locator('.setting-icon').boundingBox();
+  const languageCopy = await languageRow.locator('.language-control-copy').boundingBox();
+  const languageToggle = await languageRow.locator('.language-toggle').boundingBox();
+  const themeIcon = await themeRow.locator('.setting-icon').boundingBox();
+  expect(languageIcon && languageCopy && languageToggle && themeIcon).toBeTruthy();
+  expect(Math.abs(languageIcon!.x - themeIcon!.x)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(
+      languageIcon!.y + languageIcon!.height / 2 - (languageCopy!.y + languageCopy!.height / 2)
+    )
+  ).toBeLessThanOrEqual(1);
+  if (testInfo.project.name === 'mobile') {
+    expect(languageToggle!.x).toBeGreaterThanOrEqual(languageCopy!.x + languageCopy!.width);
+    expect(languageToggle!.x + languageToggle!.width).toBeLessThanOrEqual(
+      page.viewportSize()!.width
+    );
+    await expect(languageRow.getByRole('group').getByRole('button')).toHaveCount(3);
+    await expect(languageRow.getByRole('group').locator('button[aria-pressed="true"]')).toHaveCount(
+      1
+    );
+  } else {
+    expect(languageToggle!.x).toBeGreaterThan(languageCopy!.x + languageCopy!.width);
+  }
+  await languageRow.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: test.info().outputPath(`settings-language-${testInfo.project.name}.png`),
+    animations: 'disabled'
+  });
+  await contained(page);
+});
+
 test('translated compact layouts, zoom-equivalent reflow, and reduced motion retain controls', async ({
   page
 }) => {

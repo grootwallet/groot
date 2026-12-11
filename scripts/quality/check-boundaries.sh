@@ -36,10 +36,6 @@ if search_without_tauri_adapter "invoke[[:space:]]*\("; then
   fail "Tauri invoke is allowed only in src/lib/wallet/tauri.ts"
 fi
 
-if search "fetch[[:space:]]*\(" src/routes src/lib/components; then
-  fail "network calls belong behind WalletPort or a dedicated adapter"
-fi
-
 if search "console\.(log|debug|info|warn|error)" src src-tauri/src; then
   fail "wallet code must not add unreviewed console logging"
 fi
@@ -49,7 +45,19 @@ if [[ -n "$unexpected_stores" ]]; then
   fail "process-wide Svelte stores require an explicit lifetime/identity decision; found: $unexpected_stores"
 fi
 
-python3 -m unittest discover -s services/core-gateway/tests -v ||
-  fail "narrow Core gateway boundary tests failed"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    echo "Core gateway integration tests: skipped on Windows; the service requires POSIX file permissions."
+    ;;
+  *)
+    python3 -m unittest discover -s services/core-gateway/tests -v ||
+      fail "narrow Core gateway boundary tests failed"
+    ;;
+esac
+
+node --test scripts/quality/check-source-boundaries.test.mjs ||
+  fail "source boundary regression tests failed"
+node scripts/quality/check-source-boundaries.mjs ||
+  fail "source import or network boundary failed"
 
 echo "Architecture boundaries: clean."

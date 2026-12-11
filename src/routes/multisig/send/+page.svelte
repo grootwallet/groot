@@ -43,6 +43,7 @@
   import { coldcardPolicyFilename, psbtFilename, readTransferFile } from '$lib/transfer';
   import {
     feeRate,
+    isPrototypeWallet,
     sats,
     walletService,
     WalletError,
@@ -60,17 +61,18 @@
     type SignerPolicyVerification,
     type WalletErrorCode
   } from '$lib/wallet';
-  import type { LabelSuggestion, Utxo } from '$lib/types';
+  import type { LabelSuggestion, PolicySignerGroup, Utxo } from '$lib/types';
   import { defaultConfig, networkName, transactionExplorerUrl } from '$lib/config';
   import {
     addressPrefixForNetwork,
     hasAddressPrefixForNetwork,
     normalizePermanentLabel,
     isContinuityPolicyType,
+    policySignerRoleLabel,
     validPolicyMaturity,
     walletPolicyPresentation
   } from '$lib/wallet/policy';
-  import { compactAddress, compactIdentifier } from '$lib/address-display';
+  import { compactAddress, compactIdentifier, groupAddressForDisplay } from '$lib/address-display';
   import {
     accelerationOriginalConfirmed,
     accelerationUnavailableDescription,
@@ -129,7 +131,11 @@
   import { latestActiveProposal, proposalInputsUnavailable } from '$lib/wallet/proposal-resume';
   import { useWalletShellContext } from '$lib/wallet/shell-context';
 
+  import { requestAccelerationQuote } from '$lib/wallet/acceleration-quotes';
+  import { createSendOperations } from '$lib/wallet/send-operations';
+
   const walletShell = useWalletShellContext();
+  const sendOperations = createSendOperations(walletService, () => walletShell.selectedWalletId());
   const initialAcceleration: { txid: string; method: 'rbf' | 'cpfp' } | null = (() => {
     const method = page.url.searchParams.get('accelerate');
     const txid = page.url.searchParams.get('txid');
@@ -139,6 +145,8 @@
   let wallet = $state<MultisigWallet | null>(null),
     proposal = $state<MultisigProposal | null>(null),
     estimates = $state<FeeEstimates | null>(null);
+  let feeLoading = $state(false);
+  let feeChoiceRevision = 0;
   let address = $state(''),
     label = $state(''),
     amount = $state(''),
@@ -156,6 +164,7 @@
   let selectedLabels = $state<string[]>([]);
   let broadcastTxidCopied = $state(false);
   let psbtCopied = $state(false);
+  let signingMethodsOpen = $state(false);
   let labelSuggestions = $state<LabelSuggestion[]>([]);
   let visibleSuggestions = $derived(
     visibleLabelSuggestions(labelSuggestions, label, VISIBLE_LABEL_SUGGESTION_LIMIT, selectedLabels)
@@ -239,6 +248,7 @@
   let draftWalletId = '';
   let restoredPaymentDraft = false;
   let hasPaymentDraft = $state(false);
+  let savingDraft = $state(false);
   let discardDraftOpen = $state(false);
   let discardingDraft = $state(false);
   let discardDraftError = $state('');
@@ -337,6 +347,12 @@
   const selectedNamedPath = $derived(
     namedPaths.find((path) => path.index === Number(namedPathIndex))
   );
+  const pathGroupRequirement = (group: PolicySignerGroup) =>
+    translate($locale, '{count} of {total} {group}', {
+      count: group.required,
+      total: group.signers.length,
+      group: translate($locale, group.label)
+    });
   const delayedSpendMaturity = $derived(
     delayedSpendCoin ? validPolicyMaturity(delayedSpendCoin) : null
   );
@@ -461,14 +477,16 @@
     error = '';
   }
   let walletLoadActive = true;
+  let walletLoadGeneration = 0;
   let walletLoading = $state(true);
   let walletLoadError = $state('');
   onDestroy(() => {
+    if (!suppressDraftSave && !savingDraft) void saveCurrentDraft();
+    sendOperations.dispose();
     walletLoadActive = false;
     accelerationQuoteRevision += 1;
     if (accelerationQuoteTimer) clearTimeout(accelerationQuoteTimer);
     if (maxSpendFeeTimer) clearTimeout(maxSpendFeeTimer);
-    if (!suppressDraftSave) void saveCurrentDraft();
     hardwareScanGeneration += 1;
     pin = '';
     imported = '';
@@ -531,47 +549,102 @@
     deviceOpen = false;
     hardwareCancelRequested = true;
   }
+  async function loadFeeEstimates(current: () => boolean, restoredPaymentDraft: boolean) {
+    const feeChoice = feeChoiceRevision;
+    feeLoading = true;
+    feeEstimateError = '';
+    const result = await sendOperations.estimateFees(current);
+    if (!result) return;
+    feeLoading = false;
+    if (result.status === 'ready') {
+      estimates = result.value;
+      if (!restoredPaymentDraft && feeChoice === feeChoiceRevision) {
+        selectedRate = Number(estimates.standard);
+      }
+    } else {
+      feeEstimateError = localizedError(
+        result.cause,
+        $locale,
+        'Bitcoin Core fee estimates are unavailable.'
+      );
+      toast({
+        title: 'Fee estimates unavailable',
+        description: feeEstimateError,
+        tone: 'danger'
+      });
+    }
+  }
   async function loadWallet() {
+    const generation = ++walletLoadGeneration;
+    const walletId = walletShell.selectedWalletId();
+    const current = () =>
+      walletLoadActive &&
+      generation === walletLoadGeneration &&
+      walletId === walletShell.selectedWalletId();
     walletLoading = true;
     walletLoadError = '';
     if (accelerationRequest) accelerationQuoteFailed = false;
+    const params = page.url.searchParams,
+      requested = params.get('coins')?.split(',').filter(Boolean) ?? [],
+      requestedProposalId = params.get('proposal'),
+      renewalRequested = params.get('renewProtection') === '1',
+      delayedSpendRequested = params.get('delayedSpend') === '1',
+      method = params.get('accelerate'),
+      txid = params.get('txid');
+    const acceleratedEntry = txid && (method === 'rbf' || method === 'cpfp');
     try {
-      const [loadedWallet, snapshot, proposals, registry] = await Promise.all([
+      const [loadedWallet, preloadedSnapshot, proposals, registry] = await Promise.all([
         walletService.multisigWallet().then((value) => {
-          if (walletLoadActive) wallet = value;
+          if (current()) wallet = value;
           return value;
         }),
-        walletService.multisigSnapshot(),
+        requestedProposalId && !acceleratedEntry ? null : walletService.multisigSnapshot(),
         walletService.multisigProposals(),
         walletService.profiles()
       ]);
-      if (!walletLoadActive) return;
+      if (!current()) return;
       wallet = loadedWallet;
       const selectedProfile = registry.wallets.find(
         (profile) => profile.id === registry.selectedWalletId
       );
       draftWalletId = selectedProfile?.kind === 'multisig' ? selectedProfile.id : '';
-      coins = snapshot.utxos;
-      labelSuggestions = snapshot.labelSuggestions;
+      const active = acceleratedEntry
+        ? null
+        : requestedProposalId
+          ? (proposals.find((item) => item.proposalId === requestedProposalId) ?? null)
+          : latestActiveProposal(proposals);
+      // A standard saved review already has authoritative amounts and inputs.
+      // Special policies still need coin maturity and acceleration needs the
+      // saved original's confirmation status.
+      const standardReview =
+        loadedWallet &&
+        active?.spendPath === 'primary' &&
+        !active.acceleration &&
+        !loadedWallet.recoveryTemplate &&
+        (!loadedWallet.policyType || loadedWallet.policyType === 'standard');
+      const snapshot =
+        preloadedSnapshot ?? (standardReview ? null : await walletService.multisigSnapshot());
+      if (!current()) return;
+      if (snapshot) {
+        coins = snapshot.utxos;
+        labelSuggestions = snapshot.labelSuggestions;
+      }
       void walletService
         .multisigSignerPolicyVerifications()
-        .then((verifications) => (policyVerifications = verifications))
+        .then((verifications) => {
+          if (current()) policyVerifications = verifications;
+        })
         .catch(() => undefined);
       void walletService
         .multisigPolicyVerificationAddress()
-        .then((verificationAddress) => (policyAddress = verificationAddress))
+        .then((verificationAddress) => {
+          if (current()) policyAddress = verificationAddress;
+        })
         .catch(() => undefined);
-      const url = new URL(window.location.href),
-        requested = url.searchParams.get('coins')?.split(',').filter(Boolean) ?? [],
-        requestedProposalId = url.searchParams.get('proposal'),
-        renewalRequested = url.searchParams.get('renewProtection') === '1',
-        delayedSpendRequested = url.searchParams.get('delayedSpend') === '1',
-        method = url.searchParams.get('accelerate'),
-        txid = url.searchParams.get('txid');
       selectedCoins = requested.filter((outpoint) =>
         coins.some((coin) => coin.outpoint === outpoint && !coin.frozen)
       );
-      const snapshotCurrent = snapshot.chainTip.status === 'recent';
+      const snapshotCurrent = snapshot?.chainTip.status === 'recent';
       if (renewalRequested && proposals.length === 0 && selectedCoins.length === 1) {
         const candidate = coins.find((coin) => coin.outpoint === selectedCoins[0]) ?? null;
         const maturity = candidate ? validPolicyMaturity(candidate) : null;
@@ -612,7 +685,9 @@
         ) {
           delayedSpendMode = true;
           delayedSpendCoin = candidate;
-          namedPaths = await walletService.multisigSpendingPaths(candidate.outpoint);
+          const nextnamedPaths = await walletService.multisigSpendingPaths(candidate.outpoint);
+          if (!current()) return;
+          namedPaths = nextnamedPaths;
           namedPathIndex = namedPaths.find((path) => path.index > 0 && path.available)?.index ?? 1;
         } else {
           toast({
@@ -627,16 +702,15 @@
           });
         }
       }
-      if (!txid || (method !== 'rbf' && method !== 'cpfp')) {
-        proposal = requestedProposalId
-          ? (proposals.find((item) => item.proposalId === requestedProposalId) ?? null)
-          : latestActiveProposal(proposals);
-        if (proposal) {
-          if (draftWalletId) await walletService.clearPaymentDraft();
-          address = proposal.recipient;
-          selectedLabels = proposal.labels ?? [proposal.label];
+      if (!acceleratedEntry) {
+        if (active) {
+          if (draftWalletId) await walletService.clearPaymentDraft(draftWalletId);
+          if (!current()) return;
+          proposal = active;
+          address = active.recipient;
+          selectedLabels = active.labels ?? [active.label];
           label = '';
-          amount = String(proposal.amount);
+          amount = String(active.amount);
           draftStep = 2;
         } else if (requestedProposalId) {
           error = translate($locale, 'This saved payment is no longer available.');
@@ -645,13 +719,14 @@
       if (
         accelerationOriginalConfirmed(
           proposal?.acceleration?.originalTxid ?? txid,
-          snapshot.transactions
+          snapshot?.transactions ?? []
         )
       ) {
         markAccelerationConfirmed();
       }
       if (!proposal && !renewalMode && !delayedSpendMode && !accelerationRequest && draftWalletId) {
-        const savedDraft = await walletService.paymentDraft();
+        const savedDraft = await walletService.paymentDraft(draftWalletId);
+        if (!current()) return;
         if (savedDraft?.kind === 'multisig') {
           restoredPaymentDraft = true;
           hasPaymentDraft = true;
@@ -670,29 +745,25 @@
         }
       }
       updateAvailable();
-      try {
-        estimates = await walletService.estimateFees();
-        if (!restoredPaymentDraft) selectedRate = Number(estimates.standard);
-      } catch (cause) {
-        feeEstimateError = localizedError(
-          cause,
-          $locale,
-          'Bitcoin Core fee estimates are unavailable.'
-        );
-        toast({
-          title: 'Fee estimates unavailable',
-          description: feeEstimateError,
-          tone: 'danger'
-        });
+      if (proposal) return;
+      if (!acceleratedEntry && !renewalMode && !delayedSpendMode) {
+        void loadFeeEstimates(current, restoredPaymentDraft);
+        return;
       }
+      await loadFeeEstimates(current, restoredPaymentDraft);
+      if (!current()) return;
       if (txid && (method === 'rbf' || method === 'cpfp')) {
         accelerationRequest = { txid, method };
         if (method === 'rbf') {
-          rbfQuote = await walletService.quoteRbf(txid);
+          const nextrbfQuote = await walletService.quoteRbf(txid);
+          if (!current()) return;
+          rbfQuote = nextrbfQuote;
           selectedRate = Number(rbfQuote.targetFeeRate);
           accelerationQuoteFailed = false;
         } else if (estimates) {
-          cpfpQuote = await walletService.quoteCpfp(txid);
+          const nextcpfpQuote = await walletService.quoteCpfp(txid);
+          if (!current()) return;
+          cpfpQuote = nextcpfpQuote;
           selectedRate = Number(cpfpQuote.targetFeeRate);
           accelerationQuoteFailed = false;
         } else {
@@ -700,6 +771,7 @@
         }
       }
     } catch (cause) {
+      if (!current()) return;
       if (accelerationRequest) {
         accelerationQuoteFailed = true;
         if (accelerationRequest.method === 'rbf' && !rbfQuote) selectedRate = '';
@@ -710,8 +782,10 @@
         );
       } else walletLoadError = localizedError(cause, $locale, 'Could not load wallet.');
     } finally {
-      accelerationLoading = false;
-      walletLoading = false;
+      if (current()) {
+        accelerationLoading = false;
+        walletLoading = false;
+      }
     }
   }
   function submitIntentOnEnter(event: KeyboardEvent) {
@@ -720,17 +794,35 @@
     continueToAmount();
   }
   async function continueToAmount() {
-    if (!intentValid) return;
+    if (
+      !intentValid ||
+      savingDraft ||
+      suppressDraftSave ||
+      proposal ||
+      renewalMode ||
+      delayedSpendMode ||
+      walletLoading ||
+      walletLoadError ||
+      (!draftWalletId && !isPrototypeWallet)
+    )
+      return;
     error = '';
     selectedLabels = submissionLabels;
     label = '';
-    draftStep = 2;
-    try {
-      await saveCurrentDraft();
-    } catch (cause) {
-      draftStep = 1;
-      error = localizedError(cause, $locale, 'Could not save payment draft.');
+    // The browser prototype can browse this route with a single-key wallet
+    // selected. Keep that preview ephemeral; never save against another wallet.
+    if (!draftWalletId) {
+      draftStep = 2;
+      return;
     }
+    savingDraft = true;
+    const result = await saveCurrentDraft(2);
+    if (!result) return;
+    savingDraft = false;
+    if (result?.status === 'failed') {
+      error = localizedError(result.cause, $locale, 'Could not save payment draft.');
+      toast({ title: 'Could not save payment draft', description: error, tone: 'danger' });
+    } else draftStep = 2;
   }
   async function receivePaymentRequest(value: string) {
     paymentScanError = '';
@@ -786,7 +878,7 @@
       );
     }
   }
-  async function saveCurrentDraft() {
+  async function saveCurrentDraft(stage: 1 | 2 = draftStep) {
     if (
       walletLoading ||
       walletLoadError ||
@@ -799,27 +891,31 @@
       submissionLabels.length === 0
     )
       return;
-    await walletService.savePaymentDraft({
+    const result = await sendOperations.saveDraft({
       kind: 'multisig',
       walletId: draftWalletId,
       address,
       labels: [...submissionLabels],
       amount,
-      stage: draftStep,
+      stage,
       selectedCoins: [...selectedCoins],
       automaticStrategy,
       selectedRate: selectedRateNumber
     });
-    hasPaymentDraft = true;
+    if (result?.status === 'ready') hasPaymentDraft = true;
+    return result;
   }
 
   async function confirmDiscardPaymentDraft() {
-    if (!hasPaymentDraft || proposal || discardingDraft) return;
+    if (!hasPaymentDraft || proposal || discardingDraft || savingDraft || !draftWalletId) return;
     discardingDraft = true;
     discardDraftError = '';
-    try {
-      await walletService.clearPaymentDraft();
-      suppressDraftSave = true;
+    // Leaving while this request is pending must not save the discarded draft again.
+    suppressDraftSave = true;
+    const result = await sendOperations.discardDraft(draftWalletId);
+    if (!result) return;
+    discardingDraft = false;
+    if (result.status === 'ready') {
       hasPaymentDraft = false;
       discardDraftOpen = false;
       toast({
@@ -830,16 +926,29 @@
         ),
         tone: 'success'
       });
-      await goto('/');
-    } catch (cause) {
+      try {
+        await goto('/');
+      } catch (cause) {
+        if (walletLoadActive && draftWalletId === walletShell.selectedWalletId()) {
+          toast({
+            title: 'Could not open wallet',
+            description: localizedError(cause, $locale),
+            tone: 'danger'
+          });
+        }
+      }
+    } else {
       suppressDraftSave = false;
       discardDraftError = localizedError(
-        cause,
+        result.cause,
         $locale,
         'The payment draft could not be discarded.'
       );
-    } finally {
-      discardingDraft = false;
+      toast({
+        title: 'Could not discard payment draft',
+        description: discardDraftError,
+        tone: 'danger'
+      });
     }
   }
   async function prepare() {
@@ -855,7 +964,7 @@
         selection
       );
       if (draftWalletId) {
-        await walletService.clearPaymentDraft();
+        await walletService.clearPaymentDraft(draftWalletId);
         hasPaymentDraft = false;
       }
     } catch (cause) {
@@ -961,6 +1070,7 @@
     setDenomination(next);
   }
   function updatePaymentFeeRate(rate: number) {
+    feeChoiceRevision += 1;
     const refreshMaximum = maxSpendActive;
     selectedRate = rate;
     clearDraftError();
@@ -978,45 +1088,32 @@
   async function refreshAccelerationQuote(revision = ++accelerationQuoteRevision) {
     const request = accelerationRequest;
     if (!request || !customFeeValid) return;
-    try {
-      if (request.method === 'rbf') {
-        const quote = await walletService.quoteRbf(request.txid, feeRate(selectedRateNumber));
-        if (
-          revision !== accelerationQuoteRevision ||
-          accelerationRequest?.txid !== request.txid ||
-          accelerationRequest.method !== request.method
-        )
-          return;
-        rbfQuote = quote;
-        selectedRate = Number(quote.targetFeeRate);
-      } else {
-        const quote = await walletService.quoteCpfp(request.txid, feeRate(selectedRateNumber));
-        if (
-          revision !== accelerationQuoteRevision ||
-          accelerationRequest?.txid !== request.txid ||
-          accelerationRequest.method !== request.method
-        )
-          return;
-        cpfpQuote = quote;
-        selectedRate = Number(quote.targetFeeRate);
-      }
-      feeEstimateError = '';
-      accelerationQuoteFailed = false;
-    } catch (cause) {
-      if (
-        revision !== accelerationQuoteRevision ||
-        accelerationRequest?.txid !== request.txid ||
-        accelerationRequest.method !== request.method
-      )
-        return;
-      if (cause instanceof WalletError && cause.code === 'transaction_confirmed') {
+    const result = await requestAccelerationQuote(
+      walletService,
+      request,
+      feeRate(selectedRateNumber),
+      () =>
+        revision === accelerationQuoteRevision &&
+        accelerationRequest?.txid === request.txid &&
+        accelerationRequest.method === request.method
+    );
+    if (!result) return;
+    if (result.status === 'failed') {
+      if (result.cause instanceof WalletError && result.cause.code === 'transaction_confirmed') {
         markAccelerationConfirmed();
         return;
       }
       accelerationQuoteFailed = true;
-      feeEstimateError = accelerationUnavailableDescription(request.method, cause, $locale);
+      feeEstimateError = accelerationUnavailableDescription(request.method, result.cause, $locale);
+      return;
     }
+    if (result.method === 'rbf') rbfQuote = result.quote;
+    else cpfpQuote = result.quote;
+    selectedRate = Number(result.quote.targetFeeRate);
+    feeEstimateError = '';
+    accelerationQuoteFailed = false;
   }
+
   function scheduleAccelerationQuote() {
     const revision = ++accelerationQuoteRevision;
     if (accelerationQuoteTimer) clearTimeout(accelerationQuoteTimer);
@@ -1808,6 +1905,7 @@
       {#if hasPaymentDraft && !proposal && !renewalMode && !delayedSpendMode && !accelerationRequest}<Button
           variant="ghost-danger"
           size="small"
+          disabled={savingDraft}
           onclick={() => {
             discardDraftError = '';
             discardDraftOpen = true;
@@ -1989,6 +2087,9 @@
                       : 'Transaction broadcast'
               )}
             </h2>
+            {#if proposal?.acceleration?.method === 'cpfp'}<span class="success-fee-label"
+                >{translate($locale, 'Additional fee')}</span
+              >{/if}
             {#if proposal}<div class="success-amount">
                 <Amount
                   value={proposal.acceleration?.method === 'cpfp'
@@ -2003,7 +2104,7 @@
                   'The higher fee was accepted. Your payment amount and recipient stayed the same.'
                 )}{:else if proposal?.acceleration?.method === 'cpfp'}{translate(
                   $locale,
-                  'The additional fee was accepted. Your payment is waiting for confirmation.'
+                  'The additional fee was accepted. Confirmation is pending.'
                 )}{:else}{translate($locale, 'The signed transaction was accepted by the')}
                 {networkName(defaultConfig.network)}
                 {translate($locale, 'network.')}{/if}
@@ -2023,10 +2124,8 @@
               >{#if broadcastTxidCopied}<Check size={16} />{:else}<Copy size={16} />{/if}</button
             >
             <div class="success-actions">
-              <Button href="/">{translate($locale, 'Return to wallet')}</Button>
-              <Button variant="secondary" href="/activity"
-                >{translate($locale, 'View transaction')}</Button
-              >
+              <Button href="/activity">{translate($locale, 'View transaction')}</Button>
+              <Button variant="secondary" href="/">{translate($locale, 'Return to wallet')}</Button>
             </div>
             {#if broadcastExplorerUrl}<div class="explorer-panel">
                 <button class="explorer-link" type="button" onclick={openBroadcastExplorer}
@@ -2087,7 +2186,7 @@
             </div>
             {#if (accelerationRequest.method === 'rbf' && rbfQuote) || (accelerationRequest.method === 'cpfp' && cpfpQuote)}
               <div class="acceleration-default-choice">
-                <span>{translate($locale, 'You will spend this much more')}</span>
+                <span>{translate($locale, 'Additional fee')}</span>
                 <Amount
                   value={accelerationRequest.method === 'rbf'
                     ? (rbfQuote?.incrementalFee ?? 0)
@@ -2099,7 +2198,7 @@
                     $locale,
                     accelerationRequest.method === 'rbf'
                       ? 'Your payment amount and recipient will not change.'
-                      : 'This child fee helps the parent and child confirm together.'
+                      : 'This extra fee may help the payment confirm sooner.'
                   )}
                 </p>
               </div>
@@ -2243,10 +2342,25 @@
               </label>
               {#if selectedNamedPath}<WarningNotice
                   title={translate($locale, selectedNamedPath.name)}
-                  body={translate($locale, 'Required signatures: {count}', {
-                    count: selectedNamedPath.required
-                  })}
-                />{/if}
+                  body={translate(
+                    $locale,
+                    'Only the signer groups shown below can authorize this path.'
+                  )}
+                />
+                <div class="named-path-groups">
+                  {#each selectedNamedPath.signerGroups ?? [] as group (group.code)}<div>
+                      <strong>{pathGroupRequirement(group)}</strong>
+                      <ul>
+                        {#each group.signers as signer (signer.fingerprint)}<li>
+                            <span
+                              ><strong>{signer.label}</strong><small
+                                >{translate($locale, policySignerRoleLabel(signer.role))}</small
+                              ></span
+                            ><code>{signer.fingerprint}</code>
+                          </li>{/each}
+                      </ul>
+                    </div>{/each}
+                </div>{/if}
             {/if}
             <div class="renewal-coin-summary">
               <span>{translate($locale, 'Coin available')}</span>
@@ -2391,45 +2505,54 @@
             <div class="send-stage-heading compact">
               <h2>{translate($locale, 'What is this payment for?')}</h2>
             </div>
-            {@render labelTokenPicker(
-              'multisig-send-label-input',
-              translate($locale, 'Payment label'),
-              translate($locale, 'e.g. Pay Alex')
-            )}
-            <div class="field">
-              <span>{translate($locale, 'Bitcoin address')}</span>
-              <div class="address-input-control">
-                <input
-                  aria-label={translate($locale, 'Bitcoin address')}
-                  autocapitalize="none"
-                  autocorrect="off"
-                  spellcheck={false}
-                  bind:value={address}
-                  oninput={() => {
-                    clearDraftError();
-                    paymentRequestNotice = '';
-                  }}
-                  onkeydown={submitIntentOnEnter}
-                  placeholder="{addressPrefixForNetwork(defaultConfig.network)}q…"
-                /><button
-                  type="button"
-                  aria-label={translate($locale, 'Scan Bitcoin payment QR')}
-                  title={translate($locale, 'Scan Bitcoin payment QR')}
-                  onclick={() => {
-                    paymentScanError = '';
-                    paymentScanOpen = true;
-                  }}><QrCode size={19} /></button
-                >
+            <fieldset disabled={savingDraft} style="display: contents">
+              {@render labelTokenPicker(
+                'multisig-send-label-input',
+                translate($locale, 'Payment label'),
+                translate($locale, 'e.g. Pay Alex')
+              )}
+              <div class="field">
+                <span>{translate($locale, 'Bitcoin address')}</span>
+                <div class="address-input-control">
+                  <input
+                    aria-label={translate($locale, 'Bitcoin address')}
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck={false}
+                    bind:value={address}
+                    oninput={() => {
+                      clearDraftError();
+                      paymentRequestNotice = '';
+                    }}
+                    onkeydown={submitIntentOnEnter}
+                    placeholder="{addressPrefixForNetwork(defaultConfig.network)}q…"
+                  /><button
+                    type="button"
+                    aria-label={translate($locale, 'Scan Bitcoin payment QR')}
+                    title={translate($locale, 'Scan Bitcoin payment QR')}
+                    onclick={() => {
+                      paymentScanError = '';
+                      paymentScanOpen = true;
+                    }}><QrCode size={19} /></button
+                  >
+                </div>
+                {#if address && !addressValid}<em
+                    >{translate($locale, 'Enter a valid')}
+                    {networkName(defaultConfig.network)}
+                    {translate($locale, 'address')}</em
+                  >{/if}{#if paymentRequestNotice}<small
+                    class="payment-request-result"
+                    role="status">{paymentRequestNotice}</small
+                  >{/if}
               </div>
-              {#if address && !addressValid}<em
-                  >{translate($locale, 'Enter a valid')}
-                  {networkName(defaultConfig.network)}
-                  {translate($locale, 'address')}</em
-                >{/if}{#if paymentRequestNotice}<small class="payment-request-result" role="status"
-                  >{paymentRequestNotice}</small
-                >{/if}
-            </div>
-            <Button type="submit" size="large" class="full" disabled={!intentValid}
+            </fieldset>
+            <Button
+              type="submit"
+              size="large"
+              class="full"
+              disabled={!intentValid}
+              loading={savingDraft}
+              loadingLabel={translate($locale, 'Saving payment draft…')}
               >{translate($locale, 'Continue to amount')}</Button
             >
             {#if error}<WarningNotice
@@ -2659,6 +2782,7 @@
               </div>{/if}
             <FeeSelector
               {estimates}
+              loading={feeLoading}
               value={selectedRateNumber}
               {estimatedFee}
               error={feeEstimateError}
@@ -2706,23 +2830,32 @@
                 <span
                   >{translate(
                     $locale,
-                    renewalMode
-                      ? 'New protected coin'
-                      : delayedSpendMode
-                        ? 'Recipient receives'
-                        : 'You send'
+                    proposal.acceleration?.method === 'cpfp'
+                      ? 'Additional fee'
+                      : renewalMode
+                        ? 'New protected coin'
+                        : delayedSpendMode
+                          ? 'Recipient receives'
+                          : 'You send'
                   )}</span
-                ><Amount value={Number(proposal.amount)} interactive />
+                ><Amount
+                  value={proposal.acceleration?.method === 'cpfp'
+                    ? Number(proposal.acceleration.incrementalFee)
+                    : Number(proposal.amount)}
+                  interactive
+                />
               </div>
               <dl class="details-list proposal-review-primary">
-                <div>
+                <div class="review-recipient-row">
                   <dt>{translate($locale, renewalMode ? 'New wallet address' : 'To')}</dt>
                   <dd>
                     <button
-                      class="address-review-trigger mono"
-                      aria-label={translate($locale, 'View complete recipient address')}
+                      class="address-review-trigger mono review-recipient-address"
+                      aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${proposal.recipient}`}`}
                       onclick={() => (addressOpen = true)}
-                      >{compactAddress(proposal.recipient)}</button
+                      >{$discreetMode
+                        ? compactAddress(proposal.recipient)
+                        : groupAddressForDisplay(proposal.recipient).join(' ')}</button
                     >
                   </dd>
                 </div>
@@ -2748,12 +2881,30 @@
               {#if proposal.spendingPathDetails}<WarningNotice
                   title={translate($locale, 'Spending path')}
                   body={`${translate($locale, proposal.spendingPathDetails.name)} · ${proposal.spendingPathDetails.availableAfterBlocks} ${translate($locale, 'blocks')}`}
-                />{/if}
+                />
+                <div class="named-path-groups review-path-groups">
+                  {#each proposal.spendingPathDetails.signerGroups ?? [] as group (group.code)}<div>
+                      <strong>{pathGroupRequirement(group)}</strong>
+                      <ul>
+                        {#each group.signers as signer (signer.fingerprint)}<li>
+                            <span
+                              ><strong>{signer.label}</strong><small
+                                >{translate($locale, policySignerRoleLabel(signer.role))}</small
+                              ></span
+                            ><code>{signer.fingerprint}</code>
+                          </li>{/each}
+                      </ul>
+                    </div>{/each}
+                </div>{/if}
               {#if delayedSpendMode}<div class="selection-review renewal-review">
                   <strong
-                    >{translate($locale, 'Signed by the {key}', {
-                      key: delayedSpendKeyName
-                    })}</strong
+                    >{translate(
+                      $locale,
+                      isContinuityPolicyType(wallet?.policyType)
+                        ? 'Signed with the selected path’s signer groups'
+                        : 'Signed by the {key}',
+                      { key: delayedSpendKeyName }
+                    )}</strong
                   >
                   <span
                     >{translate(
@@ -2825,45 +2976,57 @@
                     'This proposal uses coins no longer available in this wallet. Sync, then cancel it and prepare a new payment. Do not sign or broadcast this PSBT.'
                   )}
                 />{:else}
-                {#if !proposal.canFinalize}<div class="psbt-actions">
-                    {#if !wallet?.recoveryTemplate}<Button variant="secondary" onclick={scan}
-                        ><Cpu size={16} />{translate($locale, 'Sign with device')}</Button
-                      >{/if}<Button variant="secondary" onclick={showPsbtQr}
-                      ><QrCode size={16} />{translate($locale, 'Show unsigned QR')}</Button
-                    ><Button
-                      variant="secondary"
-                      onclick={() => {
-                        scannedFrames = [];
-                        qrScanOpen = true;
-                      }}><ScanLine size={16} />{translate($locale, 'Scan signed QR')}</Button
-                    ><Button variant="secondary" onclick={openPsbtImport}
-                      ><FileUp size={16} />{translate($locale, 'Import signed PSBT')}</Button
-                    ><Button variant="secondary" onclick={copyPsbt}
-                      >{#if psbtCopied}<Check size={16} />{:else}<Copy size={16} />{/if}{translate(
-                        $locale,
-                        'Copy PSBT'
-                      )}</Button
-                    ><Button
-                      variant="secondary"
+                {#if !proposal.canFinalize}
+                  {#if wallet?.recoveryTemplate}<Button
+                      size="large"
+                      class="full"
                       loading={savingPsbt}
                       loadingLabel={translate($locale, 'Saving PSBT…')}
                       onclick={saveProposalPsbt}
                       ><Download size={16} />{translate($locale, 'Save PSBT')}</Button
-                    >
-                  </div>{/if}
+                    >{:else}<Button size="large" class="full" onclick={scan}
+                      ><Cpu size={16} />{translate($locale, 'Sign with device')}</Button
+                    >{/if}
+                  <details
+                    class="signing-methods signed-psbt-options acceleration-optional-control"
+                    bind:open={signingMethodsOpen}
+                  >
+                    <summary>{translate($locale, 'Other ways to sign')}</summary>
+                    <div class="psbt-actions">
+                      <Button variant="secondary" onclick={showPsbtQr}
+                        ><QrCode size={16} />{translate($locale, 'Show unsigned QR')}</Button
+                      ><Button
+                        variant="secondary"
+                        onclick={() => {
+                          scannedFrames = [];
+                          qrScanOpen = true;
+                        }}><ScanLine size={16} />{translate($locale, 'Scan signed QR')}</Button
+                      ><Button variant="secondary" onclick={openPsbtImport}
+                        ><FileUp size={16} />{translate($locale, 'Import signed PSBT')}</Button
+                      ><Button variant="secondary" onclick={copyPsbt}
+                        >{#if psbtCopied}<Check size={16} />{:else}<Copy
+                            size={16}
+                          />{/if}{translate($locale, 'Copy PSBT')}</Button
+                      >{#if !wallet?.recoveryTemplate}<Button
+                          variant="secondary"
+                          loading={savingPsbt}
+                          loadingLabel={translate($locale, 'Saving PSBT…')}
+                          onclick={saveProposalPsbt}
+                          ><Download size={16} />{translate($locale, 'Save PSBT')}</Button
+                        >{/if}
+                    </div>
+                  </details>
+                {/if}
                 {#if !proposal.canFinalize && wallet?.recoveryTemplate}<div
                     class="selection-review"
                     role="note"
                   >
                     <strong
-                      >{translate(
-                        $locale,
-                        'Use offline PSBT signing for this delayed policy.'
-                      )}</strong
+                      >{translate($locale, 'Sign on another device with a QR or file.')}</strong
                     ><span
                       >{translate(
                         $locale,
-                        'USB hardware signing is blocked because Groot’s pinned HWI release cannot execute this Miniscript policy safely.'
+                        'Direct USB signing is unavailable for this wallet policy.'
                       )}</span
                     >
                   </div>{/if}
@@ -2942,6 +3105,7 @@
                   signers={signerItems}
                   required={proposal.required}
                   signedFingerprints={proposal.signedFingerprints}
+                  signerGroups={proposal.spendingPathDetails?.signerGroups ?? []}
                   collecting
                   ondiscard={accelerationConfirmed
                     ? undefined
@@ -2989,20 +3153,30 @@
               {translate($locale, 'Step 2 of 2 · Transaction review')}
             </p>{/if}
           <div class="hardware-review-amount">
-            <span>{translate($locale, 'You send')}</span><Amount
-              value={Number(proposal.amount)}
+            <span
+              >{translate(
+                $locale,
+                proposal.acceleration?.method === 'cpfp' ? 'Additional fee' : 'You send'
+              )}</span
+            ><Amount
+              value={proposal.acceleration?.method === 'cpfp'
+                ? Number(proposal.acceleration.incrementalFee)
+                : Number(proposal.amount)}
               interactive
             />
           </div>
           <dl class="details-list hardware-review-primary">
-            <div>
+            <div class="review-recipient-row">
               <dt>{translate($locale, 'To')}</dt>
               <dd>
                 <button
                   type="button"
-                  class="compact-address-button"
+                  class="compact-address-button review-recipient-address"
+                  aria-label={`${translate($locale, 'View complete recipient address')}${$discreetMode ? '' : `: ${hardwareRecipient}`}`}
                   onclick={() => (hardwareAddressOpen = true)}
-                  >{compactAddress(hardwareRecipient)}</button
+                  >{$discreetMode
+                    ? compactAddress(hardwareRecipient)
+                    : groupAddressForDisplay(hardwareRecipient).join(' ')}</button
                 >
               </dd>
             </div>
@@ -3590,6 +3764,30 @@
   .send-page :global(.signing-transport-error) {
     margin-top: 14px;
   }
+  .send-page .review-recipient-row {
+    display: block;
+    padding-block: 10px;
+  }
+  .send-page .review-recipient-row dd {
+    width: 100%;
+    max-width: 100%;
+    margin-top: 5px;
+    text-align: left;
+  }
+  .send-page .review-recipient-row .review-recipient-address {
+    max-width: 100%;
+    margin-left: 0;
+    padding-inline: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: left;
+  }
+  .send-page .success-fee-label {
+    display: block;
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: var(--font-size-meta);
+  }
 
   /* Keep the original cascade weight while constraining these rules to this owner. */
 
@@ -3658,6 +3856,67 @@
     grid-column: 2;
     align-self: center;
     font-size: 13px;
+  }
+  :global(.named-path-groups):where(.named-path-groups) {
+    display: grid;
+    gap: 7px;
+    margin: -7px 0 18px;
+  }
+  :global(.named-path-groups):where(.named-path-groups) > :global(div) {
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface-inset);
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(strong) {
+    font-size: var(--font-size-meta);
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(ul) {
+    display: grid;
+    gap: 4px;
+    margin: 3px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li) {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li span) {
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li strong),
+  :global(.named-path-groups):where(.named-path-groups) :global(li small) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li strong) {
+    font-weight: 550;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li small),
+  :global(.named-path-groups):where(.named-path-groups) :global(code) {
+    overflow-wrap: anywhere;
+    color: var(--muted);
+    font-size: var(--font-size-meta);
+    line-height: 1.45;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(li small) {
+    font-size: 11px;
+  }
+  :global(.named-path-groups):where(.named-path-groups) :global(code) {
+    flex: 0 0 auto;
+  }
+  :global(.review-path-groups):where(.review-path-groups) {
+    margin-top: -3px;
   }
   :global(.renewal-review):where(.renewal-review) {
     border-color: color-mix(in srgb, var(--link) 24%, var(--border));
@@ -3736,6 +3995,9 @@
   .signed-psbt-options {
     margin-top: 14px;
     border-bottom: 0;
+  }
+  .signing-methods > .psbt-actions {
+    margin: 0 0 14px;
   }
   .signed-psbt-options > :global(.button) {
     margin: 0 0 12px;

@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareBomRefs } from './sbom-order.mjs';
 import { isAcceptedReleaseVersion } from './release-version.mjs';
+import { vendoredSourceEvidence } from './vendored-source.mjs';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const [output, artifact] = process.argv.slice(2);
@@ -68,7 +69,9 @@ function licenseEntry(expression, licenseFile) {
 const components = cargoMetadata.packages
   .filter((pkg) => resolvedCargoIds.has(pkg.id) && !(pkg.name === 'groot' && pkg.source === null))
   .map((pkg) => {
-    const checksum = cargoChecksums.get(`${pkg.name}@${pkg.version}`);
+    const vendored =
+      pkg.source === null ? vendoredSourceEvidence(dirname(pkg.manifest_path), repoRoot) : null;
+    const checksum = vendored?.sha256 ?? cargoChecksums.get(`${pkg.name}@${pkg.version}`);
     const basePurl = `pkg:cargo/${pkg.name}@${pkg.version}`;
     const purl = pkg.source === null ? `${basePurl}?repository=vendored` : basePurl;
     if (pkg.source?.startsWith('registry+') && !checksum) {
@@ -85,11 +88,22 @@ const components = cargoMetadata.packages
       licenses: licenseEntry(
         pkg.license,
         pkg.license_file ? resolve(dirname(pkg.manifest_path), pkg.license_file) : null
+      ).map((entry) =>
+        vendored
+          ? { license: { ...entry.license, text: { content: vendored.licenseText } } }
+          : entry
       ),
       ...(checksum ? { hashes: [{ alg: 'SHA-256', content: checksum }] } : {}),
       properties: [
         { name: 'groot:ecosystem', value: 'cargo' },
-        { name: 'groot:source', value: pkg.source === null ? 'vendored-path' : pkg.source }
+        { name: 'groot:source', value: pkg.source === null ? 'vendored-path' : pkg.source },
+        ...(vendored
+          ? [
+              { name: 'groot:vendored-source-hash-format', value: vendored.format },
+              { name: 'groot:vendored-source-path', value: vendored.path },
+              { name: 'groot:vendored-source-file-count', value: String(vendored.fileCount) }
+            ]
+          : [])
       ]
     };
   });

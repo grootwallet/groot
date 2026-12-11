@@ -45,3 +45,5 @@ Keep changes small, update canonical documentation and tests with behavior, and
 run `pnpm validate`. Security-sensitive reports should be validated against the
 current source before implementation; a report recommendation is not itself an
 approved product change.
+
+Current acceptance requirements live in [testing](docs/testing.md) and [the maintainer harness](docs/agent-harness.md). Consult [historical evidence](docs/history.md) for dated reports; a prior pass or progress percentage does not approve new source. Preserve append-only ADRs and exact release authorization when consolidating documentation.

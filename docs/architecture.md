@@ -1,95 +1,45 @@
 # Architecture
 
-## Ownership
+## Trust boundary
 
-`route → existing component → WalletPort → native adapter → Rust command → domain/persistence/network`
+Routes and components present wallet state through `WalletPort`; the native adapter crosses IPC to Rust. Rust owns entropy, secrets, credentials, wallet identity, descriptors, policy, transaction construction and authorization, persistence, sync and broadcast. IPC carries bounded public DTOs and stable errors. Private key material never enters the webview. The browser fixture is presentation evidence, not a native wallet fallback.
 
-Svelte owns presentation and transient orchestration. Rust owns entropy, secrets, credentials, descriptors, wallet policy, PSBT review/signing, persistence, sync and broadcast. DTOs and stable errors cross IPC; BDK internals and private key material do not.
-
-| Area                     | Owner                                                                        |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| Routes                   | `src/routes/`; no direct Tauri commands, dummy imports or wallet policy      |
-| Reusable UI              | `src/lib/components/`; scoped styles; global foundations via `src/app.css`   |
-| Public API/errors/events | `src/lib/wallet/contracts/`, public `contracts.ts` barrel                    |
-| Pure frontend policy     | `src/lib/wallet/policy.ts`, `src/lib/multisig/`                              |
-| Composition              | `src/lib/wallet/index.ts`; native builds exclude browser fixtures            |
-| Native wallet domains    | `src-tauri/src/wallet.rs`, `wallet/`, descriptors/PSBT/store/network modules |
-| Test prototype           | `dummy.ts`; deterministic non-secret data, never native fallback             |
-| Marketing                | Separate `groot-site` repository                                             |
+The wallet application lives in this repository. Public-site code and presentation belong in `thibistaken/groot-site`. [Implementation status](implementation-status.md) records which surfaces are live; accepted [ADRs](adr/) record why boundaries changed.
 
 ## Secrets and credentials
 
-Rust requests 256 OS-random bits for the 24-word BIP39 mnemonic. Native generation/recovery UI never returns words through IPC. Credential inputs cross only for the requested operation, are bounded and zeroized natively, and are cleared in UI state afterward.
+Native generation and recovery keep mnemonic words out of IPC. A software wallet's credential selects its BIP39 identity; a hardware or multisig app PIN protects local state without changing signer identity. Wrong credentials never select another wallet.
 
 ### Portable secret-envelope flow
 
-Secure-store v5 uses AES-256-GCM payload encryption and an Argon2id credential wrap (64 MiB, three iterations, one lane). Authenticated AAD binds wallet UUID and secret purpose, not device/path. Correct authenticated v2/v3/v4 unlock migrates atomically; wrong credentials or failed writes preserve the original. Older applications cannot read migrated v5 profiles (ADR 0081).
+Encrypted envelopes bind wallet identity and secret purpose, not one machine or path. Correct older-version unlock may migrate atomically; wrong credentials or failed writes preserve the original. An older app cannot read a migrated v5 profile. Portable encrypted files permit offline guessing, so device security and strong credentials remain important. PIN rotation preserves the selected profile and rolls back interrupted writes before authentication. [ADR 0037](adr/0037-portable-credential-encrypted-secret-envelopes.md), [ADR 0081](adr/0081-bind-security-critical-state-to-its-final-context.md), and [ADR 0085](adr/0085-hardware-pin-change-and-feedback-followup.md) own the accepted details.
 
-Software credentials also select the BIP39 wallet and cannot change. Hardware/multisig app PINs protect only a local verifier and node secrets. PIN rotation locks the selected profile and atomically writes existing envelopes with a ciphertext-only rollback journal; pending rollback is restored before authentication (ADR 0085). There is no new wallet/backup schema. Portable encrypted files allow offline guessing; host security and strong credentials remain necessary.
+## Identity and durable state
 
-## Identity, persistence and concurrency
+Network namespaces and wallet UUIDs isolate profiles. The exact canonical public receive descriptors define wallet identity; names and checksums alone do not. One process owns the data root. Unsupported formats stay intact until an explicit owner-approved compatibility or deletion choice. Registry, wallet state, labels, proposals and notification markers must retain their atomicity and recovery behavior.
 
-Each network has its own app-data namespace. `wallet-registry.json` selects UUID-isolated profile directories and independent databases. Exact canonical public receive descriptors define wallet identity. Display names and descriptor checksums cannot substitute for it.
+Every queued wallet-specific operation binds its initiating wallet and session, then rechecks them after waiting and before access or authorization. Wallet switch, lock, deletion, cancellation and teardown invalidate stale results. Long credential, filesystem, RPC and signing work stays off the UI thread. A prior screen review or snapshot does not replace final native checks.
 
-One process-lifetime OS lock owns the data root before wallet commands become available. Never replace/delete its live lock file; the kernel releases it on exit. Registry changes, wallet state and notification markers use failure-atomic persistence. Unsupported formats remain intact until explicit deletion or an approved compatibility plan.
+## Transactions and continuity
 
-Native operation serialization protects selected-wallet context, database transactions and hardware leases. Keep short-lived field locks separate from blocking work. Every command that waits for the wallet operation lock runs that wait and its serialized work on a blocking worker, including cancellation and short metadata operations. A native backup worker may hold the operation lock while dispatching its sheet to the main thread; a synchronous main-thread waiter would deadlock that handoff. Newly queued wallet-specific mutations bind selection before scheduling and recheck it under the operation lock. Expensive credential, filesystem, RPC and signing work runs off the UI thread. Do not relax repeated final authorization checks merely because earlier review succeeded: the wallet, session, proposal, device or chain may have changed.
+Rust derives review from the actual unsigned PSBT, binds the proposal to that identity, and verifies signer identity and imported signatures before merge. Finalization rechecks canonical prevouts, outputs, change, policy and current chain facts. A broadcast accepted by Core remains accepted even if local persistence fails; the app records a pending state and repairs only against the exact canonical transaction identity. [ADR 0090](adr/0090-preserve-accepted-broadcast-outcomes.md) owns the recovery contract.
 
-Every asynchronous result/event binds the immutable wallet identity and current operation/session generation. Wallet switch, lock, deletion, cancellation or teardown invalidate stale delivery. Durable proposals and labels live in Rust; temporary presentation state lives with its route/controller, not a wallet-truth global store.
+Fixed Continuity paths compile and authorize in Rust. Delayed paths bind their exact block sequence to the persisted PSBT and descriptor metadata; current input age and reorg state are checked again at signing and finalization. UI path availability and calendar estimates are presentation only. Direct USB and phone Miniscript enrollment remain blocked in this candidate. [ADR 0100](adr/0100-unified-5-3-fixed-continuity-rehearsal.md) owns the path decision.
 
-## Transaction boundary
+## Network and privacy
 
-1. Validate recipient/network, amount, fee and eligible coins.
-2. BDK constructs the unsigned PSBT; Rust derives review data from its actual inputs/outputs.
-3. Persist the proposal and exact review identity before signature collection.
-4. Authenticate; bind software authorization to the exact reviewed PSBT. Verify hardware identity and every returned/imported signature before merge.
-5. Recheck canonical wallet prevouts, wallet-owned change, outputs, policy and acceleration eligibility before finalization/broadcast.
-6. Atomically persist accepted broadcast, labels/lineage and notification markers. A later refresh failure cannot reverse broadcast success.
+Bitcoin Core is the authority for selected chain, genesis, block history, fees and broadcast. A saved route must pass platform, network, endpoint and credential policy before wallet-data access. Local Core is loopback only. Direct remote Core uses HTTPS with certificate validation, bounded I/O and no redirect. Standard macOS desktop Testnet4 may use native automatic-cookie authentication under [ADR 0125](adr/0125-local-testnet4-macos-authentication.md). The desktop candidate retires executable Tor RPC and Kyoto discovery; legacy selections remain readable but inert and require explicit reconnection, with no silent fallback ([ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md)).
 
-After Core acceptance, a failed local commit returns `persistencePending` with the accepted txid and no snapshot. Native sync repairs existing active proposals only by their exact unsigned SegWit transaction ID in the canonical wallet graph, atomically with labels, replacement lineage and notifications (ADR 0090). No new persistent receipt format is introduced.
+Managed Mainnet relies on an operator for availability, omission resistance and metadata privacy. Its private history index must agree with Core's tip; matching transactions are checked against active-chain blocks. Genesis scans need explicit privacy consent. A pruned Core cannot supply missing history. Public-network support remains subject to the accepted release checklist and service review.
 
-Mainnet fee protection, Bitcoin supply bounds, the single-recipient rule and coin/recovery rules are native policy. ADR 0099 removes the rollout payment/debit ceiling at preparation and shared final-PSBT authorization; exact native spend errors remain specific through EN/FR/ES localization. The UI cannot invent change, balances, maturity, signer readiness or fees. Exact error/event contracts remain stable across code movement.
+## Hardware, phone and updates
 
-## Network boundary
+Passive device discovery is not account proof. Each hardware action must establish the exact saved identity under a bounded lease; cancellation and wallet changes revoke stale access. A compiled runtime or upstream-supported model is not physical certification. Windows/Linux internal packages remain Testnet4 previews pending platform signing and device evidence ([ADR 0106](adr/0106-5-4-cross-platform-testnet4-candidates.md)).
 
-Core owns chain/mempool truth, fees and broadcast. The temporary fee-estimate DTO permits a null value per missing target; native conversion validates every returned rate, preserves available targets and never fills unavailable targets. Existing complete-target mempool adjustment remains bounded. This changes no persisted data format. Check the selected chain name and exact genesis before wallet-data reads. Mainnet database permits bind purpose, profile and the verified saved route; the separate throttle permit grants no wallet-data access.
+Phone pairing and its new layout remain on the separate `codex/mobile-pairing` branch. Fresh invitations and phone-key creation are disabled in this desktop candidate; existing completed identities and compatible pending data remain recoverable. The desktop keeps verified public-policy, PSBT and signature-only merge paths. No relay or live cross-device sync is implied by retained data. [ADR 0124](adr/0124-desktop-candidate-and-retired-network-options.md) owns this boundary.
 
-- Local Core is loopback-only.
-- Direct remote Core is HTTPS with platform certificate validation, no redirects, and bounded I/O. v3 onion HTTP requires an explicit numeric loopback SOCKS5 proxy; no local DNS/direct fallback.
-- Managed Mainnet enrollment happens in Rust and protects each revocable principal under that wallet credential. The private Fulcrum history index must match Core's tip; matched transactions are verified against full active-chain blocks. Omission/availability and metadata exposure remain operator trust boundaries.
-- Custom remote Core uses bounded filter-index `scanblocks`; local Core retains its full-block path. A pruned node cannot supply missing history.
-- Optional Kyoto compact filters discover confirmed activity on test networks. Core still provides fees/broadcast. Manual/proxy modes forbid public-discovery fallback. Wallet checkpoints are durable; peer filters are memory-only. [Remaining work](compact-filter-deferred-work.md) limits support claims.
+Update checks are application-wide and do not read wallet state. Native code owns selected assets and reveal capabilities; IPC never accepts raw file paths, URLs or signing keys as authority. A checked update is not automatically installed or approved for release. [ADR 0086](adr/0086-verified-installer-preparation.md) and the [release procedure](release-update-rollback.md) own the details.
 
-Initial genesis scans need explicit privacy consent. Shell-owned pause/resume prevents automatic sync races; saved scan status can reattach after route changes, lock or restart. Only atomic completion is verified history. Normal selected-wallet foreground sync runs every 35 seconds after each settled attempt.
+## Evidence and change control
 
-## Hardware and interchange
-
-macOS discovery is passive bounded OS inventory, not HWI/vendor sessions. Short-lived opaque capabilities select one exact device path. Each account operation still proves full saved fingerprint/origin/xpub identity under a coordinated lease. Cancellation/switch/timeout revokes capabilities. Model-specific PIN/reconnect paths must retain their native guards (ADRs 0041/0048/0075).
-
-Packaged HWI has a pinned digest and platform trust/installation policy. Internal multi-network RCs seal a manifest-pinned extracted runtime inside the app (ADRs 0098/0101). RC12 extends Testnet4 use to Coldcard, Ledger, BitBox02, Trezor and Jade, with one fresh full account proof and at most one action on one isolated client per operation (ADR 0102). For the owner-approved Developer ID 5.3.0 Mainnet path, release inputs include a separately signed and frozen extracted runtime. Independent executable builds and the final signed app bind the same runtime manifest (ADR 0104). The operation retains signature/digest checks and caches no live device state. Windows release verification currently fails closed; Linux installation ownership and passive discovery need platform certification. A compiled binary or upstream supported model is not Groot device certification.
-
-Public descriptor/BSMS/JSON and PSBT/UR imports are bounded, parsed natively, network checked and private-material filtered. Signatures cannot alter reviewed non-signature PSBT fields. BIP329 imports prove ownership and commit additive metadata atomically. Multipath presentation does not change persisted descriptor pairs.
-
-## Mobile foundation
-
-ADRs 0093–0096 restore the retained coordination domains through WalletPort, with native iOS secret sheets and worker-based commands. New iOS wallet-secret files add a device-bound Keychain layer (secure-store v6, with credential-based access under ADR 0097); desktop/node-auth files retain their existing portable format, and existing files are not silently converted. The fixed Testnet4 development identity and actual linked-library/network check remain mandatory. Native capability guards reject other mobile signing platforms/networks and keep USB signing/multisig broadcast on desktop.
-
-BIP129 QR enrollment authenticates signer records and binds the final complete public policy. Mobile review parses the actual PSBT and signs its exact revision; desktop keeps signature-only validation and merge. Desktop owns receive allocation for paired/watch-only phone views; standalone software wallets retain local authority. No live metadata sync or relay is introduced. [Current candidate evidence](testing/5.3.0-rc2-mobile-keys.md) distinguishes unit/Core passes from unfinished physical acceptance.
-
-## App updates
-
-Shell presentation → WalletPort app-update methods → Rust `updates.rs`. This application-wide service never reads wallet state. Native state holds selected assets and opaque reveal capabilities; raw paths/URLs/keys are not accepted from IPC. Local preferences own notes dismissal and once-daily opt-in. The compiled owner-verified key is separate from the release being checked. ADR 0086 owns bounds, redirect, cache and cancellation policy.
-
-## Diagnostics and release
-
-Allowlisted diagnostics retain stable codes and coarse scalar context, never arbitrary errors or sensitive payloads. Clipboard is explicit and typed; no secret reads or analytics sink. The [security model](security-model.md) owns control details.
-
-[Current status](implementation-status.md) owns capability claims, [ADRs](adr/) own decisions, and the [Mainnet checklist](mainnet-release-checklist.md) owns exact-candidate evidence. Release/source-hash guards, provenance and signatures are independent of runtime tests. Documentation cleanup does not refresh authorization or reviewed-source hashes.
-
-ADR 0097 retains iOS v6 ciphertext and device binding while using a separate passcode-protected, device-only Keychain account without per-read user presence. Legacy keys are copied only after successful Groot credential decryption; originals are retained. No persisted wallet format changes.
-
-## Retained Miniscript boundary
-
-Rust compiles fixed Continuity roles and derives primary BDK conditions recursively, checking that no timelock survives selection. Proposal signer context recompiles and compares descriptors and path metadata before counting eligible owner/parent keys. Existing primary/delayed proposal persistence is unchanged. ADR 0100 binds named delayed paths to the exact uniform block-based CSV sequence in the persisted PSBT and verified descriptor metadata. No separate cached hardware-state or path identifier is persisted. Current confirmed-input age, frozen status, role quorum and canonical proposal identity are native authorization inputs; reorgs can make a saved proposal unavailable. Fixed templates use existing components and WalletPort operations; direct USB and phone Miniscript enrollment remain blocked.
-
-Fixed continuity finalization binds the witness script to canonical wallet prevouts and uses the pinned Miniscript PSBT satisfier/interpreter against the transaction's actual timelocks. Current chain age is checked separately; it cannot authorize a different witness branch than the encoded sequence. Immutable analysis stays within the operation's signing context, while availability is read fresh.
+The [product spec](product-spec.md) owns intended behavior, [implementation status](implementation-status.md) owns current capability claims, and the [Mainnet checklist](mainnet-release-checklist.md) owns exact-candidate release evidence. Browser fixtures, native tests, real Core, physical devices and independent review answer different questions. A documentation reduction cannot change an accepted ADR, persisted-format authorization, frozen source pin or release gate.

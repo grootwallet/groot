@@ -3,10 +3,11 @@ use crate::build_network::{multisig_account_path, name, network};
 use crate::{
     coordination::{
         decrypt_bip129, derive_mobile_account, encrypt_bip129, CoordinationError, DeviceRole,
-        KeyRecord, MobileAccount, PairingInvitation, PublicWalletRecord, PAIRING_SESSION_SECONDS,
+        KeyRecord, MobileAccount, PairingInvitation, PublicWalletRecord,
     },
     coordination_transport::{self, CoordinationUrType},
 };
+use bdk_wallet::miniscript::psbt::PsbtInputExt;
 
 const FRAGMENT_BYTES: usize = 220;
 const MOBILE_RESPONSE_FRAGMENT_BYTES: usize = 160;
@@ -58,7 +59,7 @@ pub(crate) use dto::PendingDesktopPairing;
 pub use dto::{
     CoordinationMetadata, CoordinationStatusDto, DecodedPairingInvitationDto, MobileOutputDto,
     MobilePsbtReviewDto, MobileRecoveryRecordDto, PairingInvitationDto, PairingResponseDto,
-    PendingMobilePairingDto, SignedMobilePsbtDto,
+    PendingMobileBackupDto, PendingMobilePairingDto, SignedMobilePsbtDto,
 };
 use dto::{EncryptedEnvelope, PendingMobileSecret, ValidatedMobileWallet};
 use error_translation::*;
@@ -164,69 +165,36 @@ pub fn coordination_watch_only_decode(frames: Vec<String>) -> ApiResult<String> 
     Ok(content)
 }
 
-#[tauri::command]
-pub async fn coordination_pairing_invitation(
-    app: AppHandle,
-    wallet_name: String,
-    threshold: usize,
-    signer_count: usize,
-) -> ApiResult<PairingInvitationDto> {
-    tauri::async_runtime::spawn_blocking(move || {
-        pairing_invitation_inner(app.state(), wallet_name, threshold, signer_count)
-    })
-    .await
-    .map_err(internal)?
+fn phone_pairing_deferred<T>() -> ApiResult<T> {
+    Err(api_error(
+        "unsupported_operation",
+        "New phone pairing is paused in this desktop release. Existing phone-signer wallets remain available.",
+    ))
 }
 
-fn pairing_invitation_inner(
-    state: State<'_, AppState>,
+pub(super) fn require_new_multisig_without_phone_signer(
+    cosigners: &[CosignerInput],
+) -> ApiResult<()> {
+    if cosigners.iter().any(|signer| {
+        signer
+            .device_type
+            .as_deref()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case(MOBILE_DEVICE_TYPE))
+    }) {
+        phone_pairing_deferred()
+    } else {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn coordination_pairing_invitation(
     wallet_name: String,
     threshold: usize,
     signer_count: usize,
 ) -> ApiResult<PairingInvitationDto> {
-    let _operation = operation_guard(&state)?;
-    let mut token = [0_u8; 16];
-    OsRng.try_fill_bytes(&mut token).map_err(|_| {
-        api_error(
-            "entropy_unavailable",
-            "Secure operating-system randomness is unavailable. Pairing was not started.",
-        )
-    })?;
-    let session_id = Uuid::new_v4().to_string();
-    let invitation = PairingInvitation {
-        version: 1,
-        session_id: session_id.clone(),
-        network: name().to_owned(),
-        wallet_name: wallet_name.trim().to_owned(),
-        threshold,
-        signer_count,
-        derivation_path: multisig_account_path().to_owned(),
-        token: encode_hex(&token),
-        expires_at: now().saturating_add(PAIRING_SESSION_SECONDS),
-    };
-    invitation.validate(now()).map_err(coordination_api_error)?;
-    let frames = encode_coordination(
-        CoordinationUrType::Invitation,
-        &serde_json::to_vec(&invitation).map_err(internal)?,
-    )?;
-    let comparison_code = comparison_code(&invitation);
-    let mut sessions = state.desktop_pairings.lock().map_err(internal)?;
-    sessions.retain(|_, session| {
-        session.accepted_signer.is_some() || session.invitation.expires_at > now()
-    });
-    sessions.insert(
-        session_id.clone(),
-        PendingDesktopPairing {
-            invitation: invitation.clone(),
-            accepted_signer: None,
-        },
-    );
-    Ok(PairingInvitationDto {
-        session_id,
-        expires_at: invitation.expires_at,
-        comparison_code,
-        frames,
-    })
+    let _ = (wallet_name, threshold, signer_count);
+    phone_pairing_deferred()
 }
 
 #[tauri::command]
@@ -268,81 +236,14 @@ pub fn coordination_decode_invitation(
 }
 
 #[tauri::command]
-pub async fn coordination_mobile_accept(
-    app: AppHandle,
+pub fn coordination_mobile_accept(
     invitation_json: String,
     signer_label: String,
     credential: String,
 ) -> ApiResult<PairingResponseDto> {
     let credential = Zeroizing::new(credential);
-    require_software_key_operation()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let _operation = operation_guard(&state)?;
-        validate_credential(credential.as_str())?;
-        let invitation = PairingInvitation::parse_json(&invitation_json, now())
-            .map_err(coordination_api_error)?;
-        let label = signer_label.trim();
-        if label.is_empty() || label.chars().count() > 48 {
-            return Err(api_error(
-                "invalid_label",
-                "The mobile signer name must contain 1 to 48 characters.",
-            ));
-        }
-        let mnemonic = generate_software_mnemonic(None)?;
-        let words = Zeroizing::new(mnemonic.to_string());
-        let backup = native_backup::present(&app, words.as_str()).map_err(internal)?;
-        if backup.cancelled {
-            return Err(api_error(
-                "onboarding_cancelled",
-                "Mobile signer recovery-word backup was cancelled.",
-            ));
-        }
-        // Viewing words is not verification. Preserve the native Verify later outcome.
-        let backup_verified = backup.verified;
-        let (fingerprint, account, xpub) =
-            derive_mobile_account(&mnemonic).map_err(coordination_api_error)?;
-        let record = KeyRecord::encode_signed(&invitation.token, fingerprint, &account, label)
-            .map_err(coordination_api_error)?;
-        let envelope = EncryptedEnvelope {
-            version: 1,
-            session_id: invitation.session_id.clone(),
-            encrypted_record: encrypt_bip129(&invitation.token, record.as_bytes())
-                .map_err(coordination_api_error)?,
-        };
-        let frames = encode_coordination_with_fragment(
-            CoordinationUrType::Bsms,
-            &serde_json::to_vec(&envelope).map_err(internal)?,
-            MOBILE_RESPONSE_FRAGMENT_BYTES,
-        )?;
-        let staged = PendingMobileSecret {
-            version: 1,
-            invitation: invitation.clone(),
-            mnemonic: Zeroizing::new(words.to_string()),
-            signer_label: label.to_owned(),
-            backup_verified,
-            awaiting_final_policy: false,
-        };
-        let staged = Zeroizing::new(serde_json::to_vec(&staged).map_err(internal)?);
-        secure_store::store(
-            &pending_mobile_secret_path(&app, &invitation.session_id)?,
-            &staged,
-            credential.as_str(),
-            wallet_secret_context(staging_session_uuid(&invitation.session_id)?),
-        )
-        .map_err(secure_store_error)?;
-        Ok(PairingResponseDto {
-            session_id: invitation.session_id.clone(),
-            fingerprint: fingerprint.to_string(),
-            xpub_checksum: short_checksum(xpub.to_string().as_bytes()),
-            backup_verified,
-            comparison_code: comparison_code(&invitation),
-            frames,
-            awaiting_final_policy: false,
-        })
-    })
-    .await
-    .map_err(internal)?
+    let _ = (invitation_json, signer_label, credential);
+    phone_pairing_deferred()
 }
 
 #[tauri::command]
@@ -425,6 +326,107 @@ fn mobile_resume_inner(
         ));
     }
     pairing_response_from_staged(&staged)
+}
+
+/// Recover access to an existing staged key without starting or completing pairing.
+/// The session's authenticated encrypted file is the sole authority; no selected
+/// wallet, desktop RAM session, fresh entropy or profile write is involved.
+#[tauri::command]
+pub async fn coordination_mobile_pending_backup(
+    app: AppHandle,
+    session_id: String,
+    credential: String,
+) -> ApiResult<PendingMobileBackupDto> {
+    let credential = Zeroizing::new(credential);
+    require_software_key_operation()?;
+    let expected_epoch = *app
+        .state::<AppState>()
+        .wallet_command_epoch
+        .lock()
+        .map_err(internal)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let directory = pending_mobile_pairings_directory(&app)?;
+        pending_mobile_backup_with(
+            &state,
+            &directory,
+            &session_id,
+            expected_epoch,
+            credential,
+            |words| native_backup::present(&app, words),
+        )
+    })
+    .await
+    .map_err(internal)?
+}
+
+fn pending_mobile_backup_with(
+    state: &AppState,
+    directory: &Path,
+    session_id: &str,
+    expected_epoch: Uuid,
+    credential: Zeroizing<String>,
+    present: impl FnOnce(&str) -> Result<native_backup::BackupOutcome, String>,
+) -> ApiResult<PendingMobileBackupDto> {
+    // Cancellation and completion hold this same guard. Keep it through the
+    // native sheet so the authenticated stage cannot change underneath it.
+    let _operation = operation_guard(state)?;
+    if *state.wallet_command_epoch.lock().map_err(internal)? != expected_epoch {
+        return Err(api_error(
+            "wallet_selection_changed",
+            "The wallet selection or session changed. Retry the pending-key backup.",
+        ));
+    }
+    let words = load_pending_mobile_backup_words(state, directory, session_id, &credential)?;
+    let outcome = present(words.as_str()).map_err(internal)?;
+    Ok(PendingMobileBackupDto {
+        cancelled: outcome.cancelled,
+        verified: outcome.verified,
+    })
+}
+
+fn load_pending_mobile_backup_words(
+    state: &AppState,
+    directory: &Path,
+    session_id: &str,
+    credential: &str,
+) -> ApiResult<Zeroizing<String>> {
+    validate_credential(credential)?;
+    let session_uuid = staging_session_uuid(session_id)?;
+    check_staging_auth_throttle(state, session_uuid)?;
+    let staged_path = pending_mobile_secret_path_in(directory, session_id)?;
+    let staging = secure_store::load_without_migration(
+        &staged_path,
+        credential,
+        wallet_secret_context(session_uuid),
+    );
+    record_staging_attempt(state, session_uuid, &staging)?;
+    let staged_bytes = staging.map_err(secure_store_error)?;
+    let staged: PendingMobileSecret = serde_json::from_slice(&staged_bytes)
+        .map_err(|_| api_error("wallet_corrupt", "The pending mobile signer is malformed."))?;
+    if staged.version != 1 || staged.invitation.session_id != session_id {
+        return Err(api_error(
+            "wallet_corrupt",
+            "The pending mobile signer does not match its pairing session.",
+        ));
+    }
+    staged
+        .invitation
+        .validate_after_acceptance()
+        .map_err(coordination_api_error)?;
+    let mnemonic = Mnemonic::parse(staged.mnemonic.as_str()).map_err(|_| {
+        api_error(
+            "wallet_corrupt",
+            "The pending mobile recovery words are malformed.",
+        )
+    })?;
+    if mnemonic.word_count() != 24 {
+        return Err(api_error(
+            "wallet_corrupt",
+            "The pending mobile recovery words must contain exactly 24 words.",
+        ));
+    }
+    Ok(Zeroizing::new(mnemonic.to_string()))
 }
 
 #[tauri::command]
@@ -1028,7 +1030,7 @@ fn mobile_complete_inner(
     let pairing_session_id = envelope.session_id.clone();
     let pairing_directory = pending_mobile_pairings_directory(&app)?;
     let id = Uuid::new_v4();
-    let consuming_path = transition_mobile_pairing_to_consuming(&app, &pairing_session_id, id)?;
+    transition_mobile_pairing_to_consuming(&app, &pairing_session_id, id)?;
     let dir = match prepare_profile_directory_with_id(&app, id) {
         Ok(path) => path,
         Err(error) => {
@@ -1036,69 +1038,66 @@ fn mobile_complete_inner(
             return Err(error);
         }
     };
-    let result = (|| {
-        let permit = database_open_permit_for_new_wallet(&state)?;
-        let mut db = open_wallet_database(&dir.join("wallet.sqlite"), &permit)?;
-        init_app_schema(&db)?;
-        Wallet::create(
-            wallet.external_descriptor.clone(),
-            wallet.internal_descriptor.clone(),
-        )
-        .network(network())
-        .create_wallet(&mut db)
-        .map_err(internal)?;
-        secure_store::store(
-            &dir.join("secret.json"),
-            format!("groot-multisig:{}", wallet.external_descriptor).as_bytes(),
-            credential.as_str(),
-            wallet_secret_context(id),
-        )
-        .map_err(secure_store_error)?;
-        // The PIN gates this local envelope. It is intentionally not a BIP39 passphrase.
-        secure_store::store(
-            &dir.join("mobile-signer.json"),
-            staged.mnemonic.as_bytes(),
-            credential.as_str(),
-            wallet_secret_context(id),
-        )
-        .map_err(secure_store_error)?;
-        write_private_json(&dir.join("wallet.json"), &wallet)?;
-        write_private_json(
-            &dir.join("coordination.json"),
-            &CoordinationMetadata {
-                version: 1,
-                wallet_id: id.to_string(),
-                role: DeviceRole::MobileCosigner,
-                mobile_signer_fingerprint: Some(fingerprint.to_string()),
-                key_protection: new_mobile_key_protection().to_owned(),
-                paired_at: now(),
-                pairing_session_id: Some(pairing_session_id.clone()),
-            },
-        )?;
-        commit_profile(
-            &app,
-            WalletProfile {
-                id,
-                name: wallet.name.clone(),
-                network: name().to_owned(),
-                kind: WalletKind::Multisig,
-                descriptor_checksum: expected_checksum.clone(),
-                created_at: now(),
-                backup_verified: staged.backup_verified,
-            },
-            &wallet.external_descriptor,
-        )
-    })();
-    if let Err(error) = result {
-        cleanup_failed_profile(&dir)?;
-        restore_consuming_mobile_pairing(&pairing_directory, &pairing_session_id, id)?;
-        return Err(error);
-    }
-    // The registry commit is authoritative. A cleanup failure must not report that wallet
-    // creation failed and invite a duplicate retry; startup reconciliation removes the tombstone.
-    if let Ok(true) = remove_file_if_present(&consuming_path) {
-        let _ = sync_private_directory(&pairing_directory);
-    }
+    complete_mobile_profile_with(
+        &dir,
+        &pairing_directory,
+        &pairing_session_id,
+        id,
+        || {
+            let permit = database_open_permit_for_new_wallet(&state)?;
+            let mut db = open_wallet_database(&dir.join("wallet.sqlite"), &permit)?;
+            init_app_schema(&db)?;
+            Wallet::create(
+                wallet.external_descriptor.clone(),
+                wallet.internal_descriptor.clone(),
+            )
+            .network(network())
+            .create_wallet(&mut db)
+            .map_err(internal)?;
+            secure_store::store(
+                &dir.join("secret.json"),
+                format!("groot-multisig:{}", wallet.external_descriptor).as_bytes(),
+                credential.as_str(),
+                wallet_secret_context(id),
+            )
+            .map_err(secure_store_error)?;
+            // The PIN gates this local envelope. It is intentionally not a BIP39 passphrase.
+            secure_store::store(
+                &dir.join("mobile-signer.json"),
+                staged.mnemonic.as_bytes(),
+                credential.as_str(),
+                wallet_secret_context(id),
+            )
+            .map_err(secure_store_error)?;
+            write_private_json(&dir.join("wallet.json"), &wallet)?;
+            write_private_json(
+                &dir.join("coordination.json"),
+                &CoordinationMetadata {
+                    version: 1,
+                    wallet_id: id.to_string(),
+                    role: DeviceRole::MobileCosigner,
+                    mobile_signer_fingerprint: Some(fingerprint.to_string()),
+                    key_protection: new_mobile_key_protection().to_owned(),
+                    paired_at: now(),
+                    pairing_session_id: Some(pairing_session_id.clone()),
+                },
+            )?;
+            commit_profile(
+                &app,
+                WalletProfile {
+                    id,
+                    name: wallet.name.clone(),
+                    network: name().to_owned(),
+                    kind: WalletKind::Multisig,
+                    descriptor_checksum: expected_checksum.clone(),
+                    created_at: now(),
+                    backup_verified: staged.backup_verified,
+                },
+                &wallet.external_descriptor,
+            )
+        },
+        remove_file_if_present,
+    )?;
     unlock_selected(&app, &state)?;
     reset_auth_throttle(&app, &state)?;
     Ok(wallet)
@@ -1415,6 +1414,8 @@ fn sign_mobile_psbt_for(
             "The PSBT changed after review. Scan it again before signing.",
         ));
     }
+    validate_mobile_psbt_work_budget(&reviewed, wallet)?;
+    authenticate_mobile_prevouts(&reviewed)?;
     let (fingerprint, account, account_xpub) =
         derive_mobile_account(mnemonic).map_err(coordination_api_error)?;
     let signer = wallet
@@ -1433,7 +1434,8 @@ fn sign_mobile_psbt_for(
     sign_mobile_inputs(&mut returned, &account, fingerprint)?;
     let signed = hardware_signature_response(&reviewed, returned).map_err(proposal_api_error)?;
     let signed_psbt = encode_psbt(&signed);
-    let frames = ur_transport::encode_psbt(&signed_psbt, 220).map_err(ur_api_error)?;
+    let frames = ur_transport::encode_psbt(&signed_psbt, MOBILE_REPLY_FRAGMENT_BYTES)
+        .map_err(ur_api_error)?;
     Ok(SignedMobilePsbtDto {
         revision_id,
         signer_fingerprint: fingerprint.to_string(),
@@ -1538,6 +1540,51 @@ fn review_mobile_psbt(app: &AppHandle, encoded: &str) -> ApiResult<MobilePsbtRev
     review_mobile_psbt_for(&metadata, &coordination, encoded)
 }
 
+// Offline phone review cannot trust a coordinator's claimed input values.
+// Full previous transactions authenticate every value together, preventing fee
+// ambiguity across separately reviewed Segwit-v0 signing attempts. No mutation.
+// The reply uses 220-byte fragments and emits two frames per fountain part.
+// Reserve the five-byte CBOR envelope plus one maximum-length compressed-key
+// ECDSA partial-signature entry per input (35-byte key + 74-byte value).
+const MOBILE_REPLY_FRAGMENT_BYTES: usize = 220;
+const MOBILE_REPLY_PSBT_BYTES: usize =
+    MOBILE_REPLY_FRAGMENT_BYTES * (ur_transport::MAX_UR_FRAMES / 2) - 5;
+const MOBILE_SIGNATURE_ENTRY_BYTES: usize = 109;
+
+fn validate_mobile_psbt_work_budget(psbt: &Psbt, wallet: &MultisigWalletDto) -> ApiResult<()> {
+    // Pairing admits standard 3..=8-key policies. Reject expanded metadata
+    // before signature verification/derivation or access to signing material.
+    let signer_count = wallet.cosigners.len();
+    if wallet.policy_type != "standard" || !(3..=8).contains(&signer_count) {
+        return Err(api_error(
+            "signing_unavailable",
+            "Phone signing requires a supported standard multisig policy.",
+        ));
+    }
+    let projected_bytes = psbt
+        .inputs
+        .len()
+        .checked_mul(MOBILE_SIGNATURE_ENTRY_BYTES)
+        .and_then(|growth| psbt.serialize().len().checked_add(growth));
+    if projected_bytes.is_none_or(|bytes| bytes > MOBILE_REPLY_PSBT_BYTES)
+        || psbt.inputs.iter().any(|input| {
+            input.bip32_derivation.len() > signer_count || input.partial_sigs.len() > signer_count
+        })
+        || psbt
+            .outputs
+            .iter()
+            .any(|output| output.bip32_derivation.len() > signer_count)
+    {
+        return Err(api_error("psbt_too_large", "This PSBT exceeds the phone signing work or QR reply budget. Use a smaller transaction; full previous transactions remain required."));
+    }
+    Ok(())
+}
+
+fn authenticate_mobile_prevouts(psbt: &Psbt) -> ApiResult<()> {
+    crate::proposal::prevouts::authenticate_prevouts(psbt)
+        .map_err(|error| api_error(error.code, error.message))
+}
+
 fn review_mobile_psbt_for(
     metadata: &MultisigWalletDto,
     coordination: &CoordinationMetadata,
@@ -1550,12 +1597,8 @@ fn review_mobile_psbt_for(
         ));
     }
     let psbt = decode_psbt(encoded).map_err(proposal_api_error)?;
-    if psbt.inputs.is_empty() || psbt.inputs.len() != psbt.unsigned_tx.input.len() {
-        return Err(api_error(
-            "malformed_psbt",
-            "The PSBT has no signable inputs.",
-        ));
-    }
+    validate_mobile_psbt_work_budget(&psbt, metadata)?;
+    authenticate_mobile_prevouts(&psbt)?;
     if psbt.inputs.iter().any(|input| {
         input.final_script_sig.is_some()
             || input.final_script_witness.is_some()
@@ -1573,8 +1616,6 @@ fn review_mobile_psbt_for(
         .iter()
         .map(|signer| Fingerprint::from_str(&signer.fingerprint).map_err(internal))
         .collect::<ApiResult<Vec<_>>>()?;
-    let progress =
-        signature_progress(&psbt, &allowed, metadata.threshold).map_err(proposal_api_error)?;
     let signer_fingerprint = coordination
         .mobile_signer_fingerprint
         .as_deref()
@@ -1599,16 +1640,39 @@ fn review_mobile_psbt_for(
             })?;
             let (keychain, index) =
                 owned_derivation(input.bip32_derivation.values(), signer_fingerprint)?;
-            if public_wallet
-                .peek_address(keychain, index)
-                .address
-                .script_pubkey()
-                != output.script_pubkey
+            // Origins supplied by the PSBT cannot authenticate a co-signer.
+            // Derive every counted key and its full origin from the paired policy.
+            let descriptor = public_wallet
+                .public_descriptor(keychain)
+                .at_derivation_index(index)
+                .map_err(internal)?;
+            let mut canonical = bdk_wallet::bitcoin::psbt::Input::default();
+            let derived = canonical
+                .update_with_descriptor_unchecked(&descriptor)
+                .map_err(internal)?;
+            if derived.script_pubkey() != output.script_pubkey
+                || input
+                    .witness_script
+                    .as_ref()
+                    .is_some_and(|script| Some(script) != canonical.witness_script.as_ref())
             {
                 return Err(api_error(
                     "proposal_mismatch",
                     "An input does not belong to the exact paired wallet policy.",
                 ));
+            }
+            for public_key in input.partial_sigs.keys() {
+                if canonical
+                    .bip32_derivation
+                    .get(&public_key.inner)
+                    .is_none_or(|origin| {
+                        input.bip32_derivation.get(&public_key.inner) != Some(origin)
+                    })
+                {
+                    return Err(proposal_api_error(
+                        crate::proposal::ProposalError::UnknownSigner,
+                    ));
+                }
             }
             Ok(output.value.to_sat())
         })
@@ -1619,6 +1683,8 @@ fn review_mobile_psbt_for(
                     .ok_or_else(|| api_error("malformed_psbt", "The PSBT input total overflowed."))
             })
         })?;
+    let progress =
+        signature_progress(&psbt, &allowed, metadata.threshold).map_err(proposal_api_error)?;
     let output_total = psbt
         .unsigned_tx
         .output
@@ -1813,16 +1879,6 @@ fn comparison_code(invitation: &PairingInvitation) -> String {
 
 fn short_checksum(value: &[u8]) -> String {
     sha256::Hash::hash(value).to_string()[..8].to_owned()
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    encoded
 }
 
 #[cfg(test)]

@@ -1,4 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const APP_VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version;
 
 async function expectAmountUnitsSeparated(scope: Locator) {
   const gaps = await scope.locator('.formatted-amount').evaluateAll((elements) =>
@@ -21,6 +24,12 @@ async function expectAmountUnitsSeparated(scope: Locator) {
 }
 
 async function expectModalContained(page: Page, dialog: Locator) {
+  await dialog.evaluate(async (element) => {
+    const animations = element
+      .getAnimations()
+      .filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    await Promise.all(animations.map((animation) => animation.finished));
+  });
   const bounds = await dialog.boundingBox();
   const layerBounds = await dialog.locator('xpath=..').boundingBox();
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
@@ -109,7 +118,10 @@ test('copies the public build identity with inline retry feedback', async ({ pag
   await page.goto('/unlock?fixture-locked-wallet-switch=1');
   const buildIdentity = page.getByRole('button', { name: 'Copy build information' });
   const displayedIdentity = (await buildIdentity.textContent())?.trim();
-  expect(displayedIdentity).toMatch(/^Groot v\d+\.\d+\.\d+(?:-rc[1-9][0-9]*)? · [a-z0-9-]+$/);
+  const identityParts = displayedIdentity?.split(' · ');
+  expect(identityParts).toHaveLength(2);
+  expect(identityParts?.[0]).toBe(`Groot v${APP_VERSION}`);
+  expect(identityParts?.[1]).toMatch(/^[a-z0-9-]+$/);
 
   await buildIdentity.click();
   const copyStatus = page.locator('.build-identity-sidebar .build-copy-status');
@@ -291,15 +303,22 @@ test('creates a 24-word wallet and clears onboarding secrets', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Recover software wallet' })).toBeVisible();
   await page.getByRole('button', { name: 'Add wallet' }).click();
   const mobile = (page.viewportSize()?.width ?? 1180) <= 760;
-  await expect(page.locator('.wallet-type-card')).toHaveCount(mobile ? 6 : 3);
+  await expect(page.locator('.wallet-type-card')).toHaveCount(mobile ? 5 : 3);
   await expect(page.getByText('Create and back up your keys in Groot.')).toBeVisible();
   await expect(page.getByText('Connect a device you already trust.')).toBeVisible();
   await expect(
     page.getByText('Custom spending, recovery, inheritance, or shared control.')
   ).toBeVisible();
   if (mobile) {
-    await expect(page.getByText('Add this phone as one signer in a shared wallet.')).toBeVisible();
+    await expect(page.getByText('Use this phone as a signer.')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Connect desktop app/ })).toHaveCount(0);
+    await expect(
+      page.getByText('Recover a shared wallet from desktop and its 24 words.')
+    ).toBeVisible();
     await expect(page.getByText('Import a hardware wallet without its signing key.')).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: /Connect desktop app/ }).locator('.wallet-type-meta')
+    ).toHaveCount(0);
   }
   await chooseSoftwareWallet(page);
   const setupProgress = page.getByRole('navigation', { name: 'Software wallet setup progress' });
@@ -582,9 +601,17 @@ test('locked wallet can continue into hardware and multisig setup', async ({ pag
   for (const card of await page.locator('.wallet-type-card').all()) {
     expect(
       await card.locator('.wallet-type-footer').evaluate((footer) => {
+        const footerBounds = footer.getBoundingClientRect();
         const label = footer.querySelector('.wallet-type-meta')?.getBoundingClientRect();
-        const arrow = footer.querySelector('.wallet-type-arrow')?.getBoundingClientRect();
-        return Boolean(label && arrow && label.right <= arrow.left);
+        const arrowElement = footer.querySelector('.wallet-type-arrow');
+        const arrow = arrowElement?.getBoundingClientRect();
+        const transform = arrowElement ? getComputedStyle(arrowElement).transform : 'none';
+        const translateX = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41;
+        return Boolean(
+          arrow &&
+          Math.abs(footerBounds.right - (arrow.right - translateX)) <= 1 &&
+          (!label || label.right <= arrow.left - translateX)
+        );
       })
     ).toBe(true);
   }
@@ -634,7 +661,9 @@ test('switching wallets never renders data from the previously selected wallet',
 
   if (isMobile) {
     await page.getByRole('button', { name: 'Switch wallet' }).click();
-    await page.getByRole('menuitemradio', { name: /Family wallet/ }).click();
+    const walletSwitcher = page.getByRole('menu', { name: 'Wallets' });
+    await expect(walletSwitcher).toBeVisible();
+    await walletSwitcher.getByRole('menuitemradio', { name: /Family wallet/ }).click();
   } else {
     await page
       .getByRole('complementary')
@@ -981,21 +1010,38 @@ test('creates an external-signer wallet, signs by cable, and configures its isol
   await unsignedQrDialog.getByRole('button', { name: 'Close' }).click();
   await expect(unsignedQrDialog).toBeHidden();
   await page.getByRole('button', { name: 'Scan signed QR' }).click();
-  await expect(
-    page.getByText(
-      /Allow camera access to scan this QR|Camera access was denied|No camera was found/
-    )
-  ).toBeVisible();
+  const scanQrDialog = page.getByRole('dialog', { name: 'Scan signed PSBT' });
+  const allowCamera = scanQrDialog.getByRole('button', { name: 'Allow camera' });
+  await expect(allowCamera).toBeVisible();
+  await allowCamera.click();
+  await expect(scanQrDialog.getByRole('status').or(scanQrDialog.getByRole('alert'))).toBeVisible();
   await expect(
     page.getByText('QR scanning is not available in this WebView. Import the PSBT file instead.')
   ).toHaveCount(0);
-  const scanQrDialog = page.getByRole('dialog', { name: 'Scan signed PSBT' });
   await scanQrDialog.getByRole('button', { name: 'Close' }).click();
   await expect(scanQrDialog).toBeHidden();
+  await page.evaluate(async () => {
+    const { walletService } = await import('/src/lib/wallet/index.ts');
+    const scan = walletService.listHardwareDevices.bind(walletService);
+    walletService.listHardwareDevices = () => {
+      walletService.listHardwareDevices = scan;
+      return new Promise((resolve, reject) => {
+        Object.assign(window, { finishCableScan: () => scan().then(resolve, reject) });
+      });
+    };
+    const sign = walletService.signExternalWithHardware.bind(walletService);
+    walletService.signExternalWithHardware = (...args) => {
+      walletService.signExternalWithHardware = sign;
+      return new Promise((resolve, reject) => {
+        Object.assign(window, { finishCableSignature: () => sign(...args).then(resolve, reject) });
+      });
+    };
+  });
   await page.getByRole('button', { name: 'Sign with cable' }).click();
   await expect(
     page.getByRole('status', { name: 'Hardware device scan in progress' })
   ).toContainText('Looking for hardware devices');
+  await page.evaluate(() => (window as any).finishCableScan());
   const hardwareReview = page.getByRole('dialog', { name: 'Sign with hardware' });
   await expect(hardwareReview.getByText('Fee rate', { exact: true })).toBeHidden();
   await hardwareReview.getByText('View more details', { exact: true }).click();
@@ -1009,6 +1055,7 @@ test('creates an external-signer wallet, signs by cable, and configures its isol
   await expect(page.getByRole('status', { name: 'Waiting for hardware signature' })).toContainText(
     'Review and approve on the device.'
   );
+  await page.evaluate(() => (window as any).finishCableSignature());
   await expect(page.getByText('Signature verified')).toBeVisible();
   const signedReview = page.getByRole('region', { name: 'Signed transaction review' });
   await expect(signedReview).toBeVisible();
@@ -1313,7 +1360,7 @@ test('overview, activity, UTXOs, and settings expose durable states', async ({ p
   const referenceAction =
     (page.viewportSize()?.width ?? 1180) > 760
       ? page.locator('.primary-actions .overview-inline-primary').first()
-      : page.locator('.mobile-actions .mobile-action').first();
+      : page.locator('.mobile-actions').getByRole('link', { name: 'Receive', exact: true });
   expect(actionHeight).toBe((await referenceAction.boundingBox())?.height);
   await overviewMore.click();
   const overviewMenu = page.getByRole('menu', { name: 'More wallet actions' });
@@ -1602,6 +1649,11 @@ test('amount denomination stays consistent across wallet surfaces', async ({ pag
   await page.getByRole('button', { name: 'Show transaction amount in BTC' }).click();
   await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('0.00008000');
   await page.getByRole('button', { name: 'Review payment' }).click();
+  const reviewedRecipient = page.locator('.form-card .review-recipient-row').first();
+  await expect(reviewedRecipient).toBeVisible();
+  expect((await reviewedRecipient.locator('button').innerText()).replace(/\s/g, '')).toBe(
+    'bcrt1qreceiver0000000000000000000000000000000'
+  );
   const reviewedAmount = page.locator('.review-amount .formatted-amount');
   await expect(reviewedAmount).toContainText('0.00008000 BTC');
   await expectAmountUnitsSeparated(page.locator('.form-card').first());
@@ -1717,13 +1769,21 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await page.getByLabel('Amount', { exact: true }).fill('10000');
   await page.getByRole('button', { name: 'Custom' }).click();
   await page.getByLabel('Custom fee rate').fill('1');
+  await expect(page.locator('.custom-fee-input')).toContainText('sat/vB');
+  expect(
+    await page.getByLabel('Custom fee rate').evaluate((input) => input.closest('button'))
+  ).toBe(null);
   await page.getByRole('button', { name: 'Review payment' }).click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
   await page.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
   await page.getByRole('button', { name: /Sign & broadcast/ }).click();
+  const broadcastNotice = page.locator('.toast').filter({ hasText: 'Transaction broadcast' });
+  await expect(broadcastNotice).toHaveCount(1);
   await page.getByRole('link', { name: 'View transaction' }).click();
 
   await page.locator('.tx-row').filter({ hasText: 'RBF target fixture' }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Transaction details' })).toBeVisible();
+  await expect(broadcastNotice).toHaveCount(0);
   const rbfLink = page.getByRole('link', { name: 'Increase fee (RBF)' });
   await rbfLink.evaluate((link) => {
     const href = link.getAttribute('href');
@@ -1734,7 +1794,7 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await expect(page.locator('.send-signers')).not.toHaveClass(/loading/);
   await expect(page.locator('.send-signers')).toContainText('Groot app');
   await expect(page.getByRole('heading', { name: 'Speed up transaction' })).toBeVisible();
-  await expect(page.getByText('You will spend this much more', { exact: true })).toBeVisible();
+  await expect(page.getByText('Additional fee', { exact: true })).toBeVisible();
   await expect(page.getByText('Your payment amount and recipient will not change.')).toBeVisible();
   await expect(page.getByText('Original fee rate', { exact: true })).toBeHidden();
   await expect(page.getByLabel('Custom acceleration fee rate')).toBeHidden();
@@ -1759,7 +1819,7 @@ test('RBF starts safely and presents one payment row with durable lineage', asyn
   await totalFee.click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
   const review = page.locator('.acceleration-review-summary');
-  await expect(review).toContainText('Speed-up cost');
+  await expect(review).toContainText('Additional fee');
   await expect(review).toContainText('The payment amount stays the same.');
   await expect(review).not.toContainText('sat/vB');
   await expect(page.getByText('Original fee rate', { exact: true })).toBeHidden();
@@ -1841,10 +1901,11 @@ test('pending incoming transaction opens CPFP review without offering sender-sid
   await page.goto('/activity');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
   await expect(page.getByRole('link', { name: 'Increase fee (RBF)' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await expect(page).toHaveURL(/accelerate=cpfp/);
   await expect(page.getByRole('heading', { name: 'Speed up transaction' })).toBeVisible();
-  await expect(page.getByText('You will spend this much more')).toBeVisible();
+  await expect(page.getByText('Additional fee', { exact: true })).toBeVisible();
   await page.locator('.acceleration-more-details summary').click();
   const rate = page.getByLabel('Custom acceleration fee rate');
   await expect(rate).toBeVisible();
@@ -1862,16 +1923,23 @@ test('CPFP success identifies the additional fee instead of a zero-sat payment',
 }) => {
   await page.goto('/activity');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await page.getByRole('button', { name: 'Continue to sign' }).click();
+  await expect(page.locator('.review-amount')).toContainText('Additional fee');
+  await expect(page.locator('.review-amount .formatted-amount')).toContainText('1,270 sats');
+  await expect(page.locator('.acceleration-review-summary')).toContainText('Additional fee');
   await page.getByRole('button', { name: 'Continue to sign' }).click();
+  await expect(page.getByRole('button', { name: 'Sign & broadcast fee increase' })).toBeVisible();
+  await expect(page.locator('.signed-transaction-review .review-recipient-row')).toBeVisible();
   await page.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
   await page.getByRole('button', { name: /Sign & broadcast/ }).click();
 
   await expect(page.getByRole('heading', { name: 'Transaction accelerated' })).toBeVisible();
   await expect(page.locator('.success-state')).toContainText(
-    'The additional fee was accepted. Your payment is waiting for confirmation.'
+    'The additional fee was accepted. Confirmation is pending.'
   );
+  await expect(page.locator('.success-fee-label')).toHaveText('Additional fee');
   await expect(page.locator('.success-state .success-amount')).not.toHaveText('0 sats');
   await expect(page.getByText('0 sats was broadcast to the Bitcoin network.')).toHaveCount(0);
 });
@@ -1944,47 +2012,15 @@ test('recovery scan and private network controls preserve explicit safety choice
   await expect(page.getByRole('button', { name: /Recovery scan.*gap limit 50/ })).toBeVisible();
 
   await page.getByRole('button', { name: /Bitcoin Core connection/ }).click();
-  const initialCoreDialog = page.getByRole('dialog', { name: 'Connect Bitcoin Core' });
-  await initialCoreDialog
-    .getByRole('button', { name: 'Use compact filters for wallet activity' })
-    .click();
-  const syncSource = page.getByRole('dialog', { name: 'Wallet activity sync' });
-  const mobileRuntime = (page.viewportSize()?.width ?? 1280) <= 760;
-  if (mobileRuntime) {
-    await expect(
-      syncSource.getByRole('button', { name: 'Compact filters · Experimental' })
-    ).toHaveCount(0);
-    await expect(
-      syncSource.getByRole('button', { name: 'Bitcoin Core', exact: true })
-    ).toBeVisible();
-    await syncSource.getByRole('button', { name: 'Cancel' }).click();
-  } else {
-    await syncSource.getByRole('button', { name: 'Compact filters · Experimental' }).click();
-    await expect(syncSource.getByText('Experimental test-network feature.')).toBeVisible();
-    await syncSource.getByLabel('Peer selection').selectOption({ label: 'Manual peers only' });
-    await expect(
-      syncSource.getByText('Manual mode never falls back to DNS seeds or public peers.')
-    ).toBeVisible();
-    await syncSource
-      .getByLabel('Manual peers · one numeric IP:port per line')
-      .fill('127.0.0.1:18444');
-    await syncSource.getByLabel('Optional local Tor SOCKS5 proxy').fill('127.0.0.1:9050');
-    await syncSource.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
-    await syncSource.getByRole('button', { name: 'Save source' }).click();
-    await expect(
-      page.getByRole('button', {
-        name: /Wallet activity sync.*P2P compact filters.*confirmed activity only/
-      })
-    ).toBeVisible();
-  }
-
-  await page.getByRole('button', { name: /Bitcoin Core connection/ }).click();
-  await page.getByRole('button', { name: 'Tor onion' }).click();
-  await expect(page.getByLabel('Local SOCKS5 proxy')).toHaveValue('127.0.0.1:9050');
-  await page.getByLabel('RPC URL').fill('http://groottestnode.onion:8332');
-  await page.getByLabel('RPC username').fill('groot');
-  await page.getByLabel('RPC password', { exact: true }).fill('rpc-secret');
   const coreDialog = page.getByRole('dialog', { name: 'Connect Bitcoin Core' });
+  await expect(coreDialog.getByRole('button', { name: 'Tor onion' })).toHaveCount(0);
+  await expect(
+    coreDialog.getByRole('button', { name: 'Use compact filters for wallet activity' })
+  ).toHaveCount(0);
+  await coreDialog.getByRole('button', { name: 'Custom remote', exact: true }).click();
+  await coreDialog.getByLabel('RPC URL').fill('https://synthetic-node.invalid:8332');
+  await coreDialog.getByLabel('RPC username').fill('synthetic-client');
+  await coreDialog.getByLabel('RPC password', { exact: true }).fill('synthetic-rpc-password');
   await coreDialog.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
   await coreDialog.getByRole('button', { name: 'Save & test' }).click();
   await expect(
@@ -1992,46 +2028,67 @@ test('recovery scan and private network controls preserve explicit safety choice
   ).toBeVisible();
 });
 
-test('network services use one Core row unless compact filters are active', async ({ page }) => {
-  await page.goto('/settings');
-
-  const coreRow = page.getByRole('button', { name: /Bitcoin Core connection/ });
-  await expect(coreRow).toContainText('activity, fees, and broadcast');
-  await expect(page.getByRole('button', { name: /Wallet activity sync/ })).toHaveCount(0);
-
-  await coreRow.click();
-  const coreDialog = page.getByRole('dialog', { name: 'Connect Bitcoin Core' });
-  await coreDialog.getByRole('button', { name: 'Use compact filters for wallet activity' }).click();
-
-  const syncDialog = page.getByRole('dialog', { name: 'Wallet activity sync' });
-  if ((page.viewportSize()?.width ?? 1180) <= 760) {
+for (const theme of ['light', 'dark'] as const) {
+  test(`${theme} retired network settings stay visible until explicit authenticated replacement`, async ({
+    page
+  }, testInfo) => {
+    await page.addInitScript((value) => localStorage.setItem('groot-theme', value), theme);
+    await page.goto('/settings?fixture-retired-tor=1&fixture-retired-sync=1');
+    const coreRow = page.getByRole('button', { name: /Bitcoin Core connection/ });
+    const activityRow = page.getByRole('button', {
+      name: /Wallet activity sync.*no longer supported/
+    });
+    await expect(coreRow).toContainText('Saved Tor connection is no longer supported');
+    await expect(activityRow).toBeVisible();
+    await coreRow.click();
+    let dialog = page.getByRole('dialog', { name: 'Connect Bitcoin Core' });
+    const savedUrl = 'http://' + 'a'.repeat(56) + '.onion:8332';
+    await expect(dialog.getByLabel('RPC URL')).toHaveValue(savedUrl);
+    await expect(dialog.getByLabel('RPC URL')).toHaveAttribute('readonly', '');
+    await expect(dialog.getByLabel('Saved SOCKS5 proxy')).toHaveValue('127.0.0.1:9050');
+    await expect(dialog.getByRole('button', { name: 'Save & test' })).toBeDisabled();
+    await expectModalContained(page, dialog);
+    await page.screenshot({ path: testInfo.outputPath('retired-settings-dialog.png') });
+    await expect(dialog.getByRole('button', { name: 'Tor onion' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await coreRow.click();
+    dialog = page.getByRole('dialog', { name: 'Connect Bitcoin Core' });
+    await expect(dialog.getByLabel('RPC URL')).toHaveValue(savedUrl);
+    await dialog.getByRole('button', { name: 'Custom remote', exact: true }).click();
+    await expect(dialog.getByLabel('Saved SOCKS5 proxy')).toHaveCount(0);
+    await dialog.getByLabel('RPC URL').fill('https://synthetic-node.invalid:8332');
+    await dialog.getByLabel('RPC username').fill('synthetic-client');
+    await dialog.getByLabel('RPC password', { exact: true }).fill('synthetic-rpc-password');
+    await dialog.getByLabel('Wallet passphrase', { exact: true }).fill('wrong-credential');
+    await dialog.getByRole('button', { name: 'Save & test' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Incorrect');
+    await dialog.getByLabel('RPC password', { exact: true }).fill('synthetic-rpc-password');
+    await dialog.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
+    await dialog.getByRole('button', { name: 'Save & test' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(coreRow).toContainText('Custom remote');
+    await expect(activityRow).toBeVisible();
+    await activityRow.click();
+    const syncDialog = page.getByRole('dialog', { name: 'Wallet activity sync' });
+    await expect(syncDialog).toContainText('Your saved settings are unchanged');
     await expect(syncDialog.getByRole('button', { name: /Compact filters/ })).toHaveCount(0);
-    await expect(
-      syncDialog.getByRole('button', { name: 'Bitcoin Core', exact: true })
-    ).toBeVisible();
-    await syncDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await syncDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(activityRow).toBeVisible();
+    await activityRow.click();
+    await syncDialog.getByLabel('Wallet passphrase', { exact: true }).fill('wrong-credential');
+    await syncDialog.getByRole('button', { name: 'Use Bitcoin Core', exact: true }).click();
+    await expect(syncDialog.getByRole('alert')).toContainText('Incorrect');
+    await syncDialog.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
+    await syncDialog.getByRole('button', { name: 'Use Bitcoin Core', exact: true }).click();
+    await expect(syncDialog).toBeHidden();
+    await expect(activityRow).toHaveCount(0);
     await expect(coreRow).toContainText('activity, fees, and broadcast');
-    return;
-  }
-  await syncDialog.getByRole('button', { name: 'Compact filters' }).click();
-  await syncDialog.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
-  await syncDialog.getByRole('button', { name: 'Save source' }).click();
-
-  const activityRow = page.getByRole('button', {
-    name: /Wallet activity sync.*P2P compact filters.*confirmed activity only/
+    await expect(page.locator('body')).toHaveJSProperty(
+      'scrollWidth',
+      await page.evaluate(() => innerWidth)
+    );
   });
-  await expect(activityRow).toBeVisible();
-  await expect(coreRow).toContainText('fees and broadcast');
-  await expect(coreRow).not.toContainText('activity, fees, and broadcast');
-
-  await activityRow.click();
-  await syncDialog.getByRole('button', { name: 'Bitcoin Core' }).click();
-  await syncDialog.getByLabel('Wallet passphrase', { exact: true }).fill('prototype-passphrase');
-  await syncDialog.getByRole('button', { name: 'Save source' }).click();
-
-  await expect(page.getByRole('button', { name: /Wallet activity sync/ })).toHaveCount(0);
-  await expect(coreRow).toContainText('activity, fees, and broadcast');
-});
+}
 
 test('failed recovery scans discard stale progress before retry', async ({ page }) => {
   await page.goto('/settings?fixture-recovery-scan-failure=1');
@@ -2187,7 +2244,7 @@ test('overview counts a pending CPFP self-spend fee exactly once', async ({ page
   await expect(acceleration).toContainText('−110 sats');
   await acceleration.click();
   await expect(page.getByRole('link', { name: 'Increase fee (RBF)' })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Spend output (CPFP)' })).toBeVisible();
+  await expect(page.getByText('Speed up confirmation', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true
   );
@@ -2205,6 +2262,13 @@ test('receive label suggestions expose aligned tooltips only when truncated', as
   await page.getByRole('button', { name: 'New receive address' }).click();
   const suggestion = page.getByRole('button', {
     name: 'Reuse A deliberately long reusable label'
+  });
+  // focus() does not wait for geometric stability like hover(). Measure the
+  // tooltip only after the dialog's opening animation has completed.
+  await page.getByRole('dialog').evaluate(async (dialog) => {
+    await Promise.all(
+      dialog.getAnimations({ subtree: true }).map((animation) => animation.finished)
+    );
   });
   if ((page.viewportSize()?.width ?? 1180) <= 760) await suggestion.focus();
   else await suggestion.hover();
@@ -2460,6 +2524,52 @@ test('discreet mode hides coin labels and amounts without leaking them through c
   );
 });
 
+test('payment review shows the full destination, with an explicit discreet-mode reveal', async ({
+  page
+}) => {
+  const recipient = 'bcrt1qreceiver0000000000000000000000000000000';
+  await page.addInitScript(() => {
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          copied = value;
+        },
+        readText: async () => copied
+      }
+    });
+  });
+  await page.goto('/send');
+  await page.getByLabel('Bitcoin address').fill(recipient);
+  await page.getByLabel('Payment label').fill('Review fixture');
+  await page.getByRole('button', { name: 'Continue to amount' }).click();
+  await page.getByLabel('Amount', { exact: true }).fill('10000');
+  await page.getByRole('button', { name: 'Review payment' }).click();
+
+  const reviewAddress = page.locator('.review-recipient-row .review-recipient-address').first();
+  expect((await reviewAddress.innerText()).replace(/\s/g, '')).toBe(recipient);
+  await expect(reviewAddress).toHaveAttribute(
+    'aria-label',
+    `View complete recipient address: ${recipient}`
+  );
+  await page.evaluate(async () => {
+    const modulePath = '/src/lib/privacy.ts';
+    const { setDiscreetMode } = await import(modulePath);
+    setDiscreetMode(true);
+  });
+  await expect(reviewAddress).toHaveAttribute('aria-label', 'View complete recipient address');
+  await expect(reviewAddress).toContainText('…');
+  await expect(reviewAddress).not.toContainText(recipient);
+  await reviewAddress.click();
+  const addressDialog = page.getByRole('dialog', { name: 'Recipient address' });
+  expect(
+    (await addressDialog.locator('.readable-address-groups > span').allTextContents()).join('')
+  ).toBe(recipient);
+  await addressDialog.getByRole('button', { name: 'Copy exact address' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(recipient);
+});
+
 test('page headers stay concise and Coins summary amounts toggle denomination', async ({
   page
 }) => {
@@ -2681,6 +2791,12 @@ test('payment QR scanner loads on demand and cancels safely while loading', asyn
   let requested = false;
   let releaseDecoder!: () => void;
   const decoderReady = new Promise<void>((resolve) => (releaseDecoder = resolve));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [] }) }
+    });
+  });
   await page.route(/\/qr-scanner\.js(?:\?|$)/, async (route) => {
     requested = true;
     await decoderReady;
@@ -2697,6 +2813,7 @@ test('payment QR scanner loads on demand and cancels safely while loading', asyn
   await expect(page.getByRole('heading', { name: 'Send bitcoin', exact: true })).toBeVisible();
   expect(requested).toBe(false);
   await page.getByRole('button', { name: 'Scan Bitcoin payment QR' }).click();
+  await page.getByRole('button', { name: 'Allow camera', exact: true }).click();
   await expect.poll(() => requested).toBe(true);
 
   const dialog = page.getByRole('dialog', { name: 'Scan payment request' });
@@ -2705,6 +2822,7 @@ test('payment QR scanner loads on demand and cancels safely while loading', asyn
   releaseDecoder();
   // Reopening reuses the module, but the closed scanner must never acquire a camera.
   await page.getByRole('button', { name: 'Scan Bitcoin payment QR' }).click();
+  await page.getByRole('button', { name: 'Allow camera', exact: true }).click();
   await expect
     .poll(() =>
       page.evaluate(() => (window as unknown as { scannerStarted?: number }).scannerStarted)
@@ -2748,6 +2866,12 @@ test('payment QR scanner loads on demand and cancels safely while loading', asyn
 });
 
 test('rejected payment QR stays fully visible without scrolling the camera', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [] }) }
+    });
+  });
   await page.route(/\/qr-scanner\.js(?:\?|$)/, (route) =>
     route.fulfill({
       contentType: 'application/javascript',
@@ -2760,6 +2884,7 @@ test('rejected payment QR stays fully visible without scrolling the camera', asy
   );
   await page.goto('/send');
   await page.getByRole('button', { name: 'Scan Bitcoin payment QR' }).click();
+  await page.getByRole('button', { name: 'Allow camera', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Scan payment request' });
   await expect
     .poll(() =>
@@ -2862,7 +2987,8 @@ test('fee estimate failure never invents a send rate and preserves the custom pa
 test('fee estimate failure preserves explicit CPFP acceleration', async ({ page }) => {
   await page.goto('/activity?fixture-fee-estimates-unavailable=1');
   await page.locator('.tx-row').filter({ hasText: 'Invoice #104' }).click();
-  await page.getByRole('link', { name: 'Spend output (CPFP)' }).click();
+  await page.getByText('Speed up confirmation', { exact: true }).click();
+  await page.getByRole('link', { name: 'Review additional fee' }).click();
   await expect(page.getByRole('heading', { name: 'Enter a custom fee rate' })).toBeVisible();
   await expect(page.getByText(/will not invent one/)).toBeVisible();
   const review = page.getByRole('button', { name: 'Continue to sign' });

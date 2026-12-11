@@ -28,3 +28,5 @@ Merging the foundation makes an optional confirmed-only test-network backend ava
 Signet, Testnet4, real-Tor, packaged macOS, physical iOS, and physical Android evidence remain required for any corresponding claim. Untested platforms remain unclaimed. Dependency changes remain exact-pinned and require supply-chain review.
 
 References: #7, ADR 0031, ADR 0032.
+
+Desktop-candidate update: [ADR 0124](0124-desktop-candidate-and-retired-network-options.md) supersedes the Tor/Kyoto capability scope. Historical evidence and unrelated direct Core/Payjoin decisions above remain recorded.

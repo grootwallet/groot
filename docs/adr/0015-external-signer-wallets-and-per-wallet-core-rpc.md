@@ -24,3 +24,5 @@ Each wallet may select a local or remote Bitcoin Core RPC endpoint. Local endpoi
 - Passport Core uses QR/microSD because its USB-C port is power-only. Passport Prime cable signing is not claimed until a documented compatible protocol is integrated and certified.
 - Animated UR capture and camera scanning remain a separate UI transport; descriptor text and bounded files are supported now.
 - Mainnet remains compile-time disabled.
+
+ADR 0125 additionally permits native automatic authentication for the standard local Testnet4 node on macOS desktop. Other authentication and Mainnet restrictions remain in force.
