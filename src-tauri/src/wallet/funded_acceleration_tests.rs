@@ -998,8 +998,22 @@ fn funded_rbf_and_cpfp_cross_groot_proposal_boundaries() {
     assert!(wallet
         .finalize_psbt(&mut original, SignOptions::default())
         .unwrap());
+    let reviewed_original = original.clone();
     let original_tx = original.extract_tx().unwrap();
     let original_txid = broadcast_transaction_with_rpc(&rpc, &original_tx).unwrap();
+    db.execute(
+        "INSERT INTO groot_proposals
+         (proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at, txid)
+         VALUES ('funded-original', ?1, 'Original payment', 250000, ?2, 2, ?3, 'broadcast', ?4, ?5)",
+        params![
+            destination.to_string(),
+            reviewed_original.fee_amount().unwrap().to_sat(),
+            encode_psbt(&reviewed_original),
+            now(),
+            original_txid.to_string(),
+        ],
+    )
+    .unwrap();
     sync(&mut wallet, &mut db, Arc::clone(&rpc));
     sync(&mut receiver, &mut receiver_db, Arc::clone(&rpc));
     label_provenance::reconcile_wallet_outputs(&receiver, &receiver_db, now()).unwrap();

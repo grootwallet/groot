@@ -3832,6 +3832,256 @@ fn rbf_replacement_must_preserve_the_original_recipient_and_amount() {
 }
 
 #[test]
+fn rbf_requires_the_exact_locally_broadcast_payment_not_a_forged_mempool_conflict() {
+    let (mut wallet, _, _, funding_txid) = anchor_reconciliation_wallet(54, 25, 36);
+    let db = Connection::open_in_memory().unwrap();
+    init_app_schema(&db).unwrap();
+    let mut recipient_wallet = anchor_reconciliation_wallet(55, 26, 37).0;
+    let recipient = recipient_wallet
+        .reveal_next_address(KeychainKind::External)
+        .address;
+    let mut attacker_wallet = anchor_reconciliation_wallet(56, 27, 38).0;
+    let attacker = attacker_wallet
+        .reveal_next_address(KeychainKind::External)
+        .address;
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_utxo(OutPoint::new(funding_txid, 0))
+        .unwrap()
+        .manually_selected_only()
+        .add_recipient(recipient.script_pubkey(), Amount::from_sat(5_000))
+        .fee_rate(FeeRate::from_sat_per_vb(1).unwrap());
+    let mut reviewed = builder.finish().unwrap();
+    let reviewed_txid = reviewed.unsigned_tx.compute_txid();
+    assert!(wallet.sign(&mut reviewed, SignOptions::default()).unwrap());
+    let signed = reviewed.clone().extract_tx().unwrap();
+    db.execute(
+        "INSERT INTO groot_proposals
+         (proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at, txid)
+         VALUES ('reviewed-original', ?1, 'Payment', 5000, ?2, 1, ?3, 'broadcast', 1, ?4)",
+        params![
+            recipient.to_string(),
+            reviewed.fee_amount().unwrap().to_sat(),
+            encode_psbt(&reviewed),
+            reviewed_txid.to_string(),
+        ],
+    )
+    .unwrap();
+    wallet.apply_unconfirmed_txs([(signed.clone(), 1)]);
+    assert_eq!(signed.compute_txid(), reviewed_txid);
+    ensure_rbf_original_reviewed(&db, &wallet, reviewed_txid).unwrap();
+
+    let recipient_index = reviewed
+        .unsigned_tx
+        .output
+        .iter()
+        .position(|output| output.script_pubkey == recipient.script_pubkey())
+        .unwrap();
+    let change_index = reviewed
+        .unsigned_tx
+        .output
+        .iter()
+        .enumerate()
+        .find(|(index, output)| {
+            *index != recipient_index && wallet.is_mine(output.script_pubkey.clone())
+        })
+        .map(|(index, _)| index)
+        .unwrap();
+    let mut valid_psbt = reviewed.clone();
+    valid_psbt.unsigned_tx.output[change_index].value -= Amount::from_sat(100);
+    let valid_replacement = valid_psbt.unsigned_tx.compute_txid();
+    assert_eq!(
+        valid_psbt.unsigned_tx.output[recipient_index].script_pubkey,
+        recipient.script_pubkey()
+    );
+    assert!(wallet.is_mine(
+        valid_psbt.unsigned_tx.output[change_index]
+            .script_pubkey
+            .clone()
+    ));
+
+    let mut forged = signed;
+    forged.output[recipient_index].script_pubkey = attacker.script_pubkey();
+    forged.input[0].witness = Witness::new();
+    let forged_txid = forged.compute_txid();
+    wallet.apply_unconfirmed_txs([(forged, 2)]);
+    assert!(wallet.get_tx(forged_txid).is_some());
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, forged_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    // A proposal saved by an older build must not leave Groot for hardware or
+    // offline signing, even though the graph accepts the forged transaction.
+    let mut old_psbt = reviewed.clone();
+    old_psbt.unsigned_tx.output[recipient_index].script_pubkey = attacker.script_pubkey();
+    old_psbt.unsigned_tx.output[change_index].value -= Amount::from_sat(100);
+    let old_txid = old_psbt.unsigned_tx.compute_txid();
+    wallet.apply_unconfirmed_txs([(old_psbt.unsigned_tx.clone(), 3)]);
+    db.execute(
+        "INSERT INTO groot_proposals
+         (proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at)
+         VALUES ('old-rbf', ?1, 'Old replacement', 5000, ?2, 2, ?3, 'collecting', 2)",
+        params![
+            attacker.to_string(),
+            old_psbt.fee_amount().unwrap().to_sat(),
+            encode_psbt(&old_psbt)
+        ],
+    )
+    .unwrap();
+    let saved = (
+        "old-rbf".to_owned(),
+        attacker.to_string(),
+        "Old replacement".to_owned(),
+        5_000,
+        old_psbt.fee_amount().unwrap().to_sat(),
+        1.0,
+        encode_psbt(&old_psbt),
+        "collecting".to_owned(),
+        2,
+        "acceleration".to_owned(),
+        None,
+    );
+    db.execute(
+        "INSERT INTO groot_accelerations
+         (proposal_id, method, original_txid, original_kind, original_direction,
+          original_amount, original_date, original_label, created_at)
+         VALUES ('old-rbf', 'rbf', ?1, 'payment', 'sent', 5000, '2', 'Old replacement', 2)",
+        params![forged_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        external_proposal_dto(saved.clone(), "00000000", &wallet, &db)
+            .err()
+            .unwrap()
+            .code,
+        "acceleration_unavailable"
+    );
+    assert_eq!(
+        proposal_dto(saved, &operation_policy_test_metadata(), &wallet, &db)
+            .err()
+            .unwrap()
+            .code,
+        "acceleration_unavailable"
+    );
+    assert!(reconcile_broadcast_proposals(&wallet, &db)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.query_row(
+            "SELECT status FROM groot_proposals WHERE proposal_id = 'old-rbf'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "collecting"
+    );
+    // Older versions may already have reconciled the unsafe draft. Its
+    // broadcast status must not bypass verification of the original payment.
+    db.execute(
+        "UPDATE groot_proposals SET status = 'broadcast', txid = ?1 WHERE proposal_id = 'old-rbf'",
+        params![old_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, old_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute(
+        "UPDATE groot_accelerations SET original_txid = ?1 WHERE proposal_id = 'old-rbf'",
+        params![old_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, old_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute(
+        "UPDATE groot_accelerations SET original_txid = ?1 WHERE proposal_id = 'old-rbf'",
+        params![reviewed_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, old_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute("UPDATE groot_proposals SET status = 'broadcast', recipient = ?1, psbt = ?2, txid = ?3 WHERE proposal_id = 'old-rbf'", params![recipient.to_string(), encode_psbt(&valid_psbt), valid_replacement.to_string()]).unwrap();
+    ensure_rbf_original_reviewed(&db, &wallet, valid_replacement).unwrap();
+    db.execute(
+        "DELETE FROM groot_proposals WHERE proposal_id = 'old-rbf'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE groot_proposals SET txid = ?1 WHERE proposal_id = 'reviewed-original'",
+        params![forged_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, forged_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute(
+        "UPDATE groot_proposals SET txid = ?1, amount = 4999
+         WHERE proposal_id = 'reviewed-original'",
+        params![reviewed_txid.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, reviewed_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute(
+        "UPDATE groot_proposals SET amount = 5000 WHERE proposal_id = 'reviewed-original'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO groot_proposals
+         (proposal_id, recipient, label, amount, fee, fee_rate, psbt, status, created_at, txid)
+         SELECT 'ambiguous-original', recipient, label, amount, fee, fee_rate, psbt,
+                status, created_at, txid
+         FROM groot_proposals WHERE proposal_id = 'reviewed-original'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, reviewed_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+    db.execute(
+        "DELETE FROM groot_proposals WHERE proposal_id = 'ambiguous-original'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE groot_proposals SET psbt = 'invalid' WHERE proposal_id = 'reviewed-original'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        ensure_rbf_original_reviewed(&db, &wallet, reviewed_txid)
+            .unwrap_err()
+            .code,
+        "acceleration_unavailable"
+    );
+}
+
+#[test]
 fn fee_comparison_is_exact_signed_integer_arithmetic() {
     assert_eq!(fee_difference(700, Some(900)).unwrap(), Some(-200));
     assert_eq!(fee_difference(1_100, Some(900)).unwrap(), Some(200));
@@ -7458,7 +7708,7 @@ fn sync_reconciles_only_exact_observed_proposals_atomically_and_after_reopen() {
         1,
     )
     .unwrap();
-    db.execute("INSERT INTO groot_accelerations (proposal_id, method, original_txid, original_kind, original_direction, original_amount, original_date, original_label, created_at) VALUES('accepted','rbf',?1,'payment','sent',1,'1','Synthetic',1)", [Txid::from_byte_array([77;32]).to_string()]).unwrap();
+    db.execute("INSERT INTO groot_accelerations (proposal_id, method, original_txid, original_kind, original_direction, original_amount, original_date, original_label, created_at) VALUES('accepted','cpfp',?1,'payment','sent',1,'1','Synthetic',1)", [Txid::from_byte_array([77;32]).to_string()]).unwrap();
     db.execute_batch("CREATE TRIGGER fail_notification BEFORE INSERT ON groot_notifications BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;").unwrap();
     {
         let transaction = db.transaction().unwrap();
@@ -7515,10 +7765,10 @@ fn sync_reconciles_only_exact_observed_proposals_atomically_and_after_reopen() {
         db.query_row(
             "SELECT replacement_txid FROM groot_accelerations WHERE proposal_id='accepted'",
             [],
-            |r| r.get::<_, String>(0)
+            |r| r.get::<_, Option<String>>(0)
         )
         .unwrap(),
-        txid.to_string()
+        None
     );
     for (id, status) in [
         ("accepted", "broadcast"),

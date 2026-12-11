@@ -50,7 +50,7 @@ Save recipient and label intent to the explicitly selected wallet before advanci
 
 `pending payment → native RBF/CPFP quote → added cost → persisted proposal review → signing and broadcast`
 
-Invalid or stale quotes block continuation. A confirmed original makes its saved acceleration read-only; discard preserves the original payment. Final submission rechecks the configured node's mempool state. Reopen restores the proposal and collected signatures; destructive discard asks confirmation.
+Invalid or stale quotes block continuation. RBF requires the exact original payment recorded by Groot; node-only history cannot authorize a replacement. Saved proposals without that proof cannot be exported or signed. A confirmed original makes its saved acceleration read-only; discard preserves the original payment. Final submission rechecks the configured node's mempool state. Reopen restores the proposal and collected signatures; destructive discard asks confirmation.
 
 QR capture begins on **Allow camera**. Denied, busy and unavailable errors remain distinct and retryable. Closing releases capture even if permission arrives late; typed payment and PSBT import remain usable.
 

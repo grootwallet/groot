@@ -3013,6 +3013,7 @@ pub(crate) fn external_proposal_dto(
         fee_difference_vs_private,
     ) = row;
     let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
+    validate_rbf_original_intent(db, wallet, &proposal_id, &recipient, amount)?;
     validate_proposal_fee(&psbt, fee)?;
     let fingerprint = fingerprint.parse().map_err(internal)?;
     let progress = signature_progress(&psbt, &[fingerprint], 1).map_err(proposal_api_error)?;

@@ -66,7 +66,7 @@ const internalTextOverrides = new Map([
     'd694f758b83eff2b5686bd71cc8453c5404c4b9e296cb0ac7c6ea84f38ec04f6'
   ],
   ['src-tauri/src/proposal.rs', '20a1b4b60af932819948b48c5405c38289b2c2693f73fd4fb94f1b1da601e0a0'],
-  ['src-tauri/src/wallet.rs', 'b3b91bbd57a798bec1e3c2a13e4d7c26a67cb18cb773cd2d1b71e3caace73860'],
+  ['src-tauri/src/wallet.rs', 'c87799185c5422063e03848c1e6c5accf5f4cc2ca26d33c250119271a86c887b'],
   [
     'src-tauri/src/wallet/export_commands.rs',
     '81221e759733bf6f905f8386c420b0b587a9c815fbda2dec87a5a9402f3a5998'
@@ -77,7 +77,7 @@ const internalTextOverrides = new Map([
   ],
   [
     'src-tauri/src/wallet/hardware_commands.rs',
-    '9f29242818fe5bee29ba64641c05b52bd5f5775270f6b2aad7020ca909ab212b'
+    '366709d325204d48492efe16d6d1a679f1b1050adf6cacc07ea7408b7d111d9e'
   ],
   [
     'src-tauri/src/wallet/multisig_proposal_commands.rs',
@@ -85,7 +85,7 @@ const internalTextOverrides = new Map([
   ],
   [
     'src-tauri/src/wallet/transaction_commands.rs',
-    '0326ed737ca825b5c7d8a80636386d7a359533166049e777ea33e46f4adcae70'
+    'd2627d25f38177263e37b22fb994e81ebc9f5038e6c1b3437e03c39ecff72eae'
   ],
   [
     'src-tauri/src/wallet/profile_commands.rs',

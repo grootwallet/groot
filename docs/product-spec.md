@@ -79,7 +79,7 @@ Proposals and collected signatures persist across restart. Leaving signing prese
 
 Resuming a saved proposal shows the fee from its persisted PSBT review. Live estimates belong to new payment preparation. Overview loads verified local history separately from optional details and labels an actual node admission check explicitly. These responsiveness changes have no BIP or storage-format impact.
 
-RBF preserves the intended recipient amount; CPFP spends an eligible wallet output. Failed or stale quotes block signing. Before final submission verify the original is still in the configured mempool. A confirmed original leaves the saved proposal read-only with explicit discard; never erase the confirmed payment. Separate RPC checks and submission are not atomic.
+RBF is available only for a payment Groot reviewed and recorded as broadcast in this wallet, and preserves its intended recipient amount; CPFP spends an eligible wallet output. An unconfirmed transaction learned only from a node cannot be RBF-signed. Failed or stale quotes block signing. Before final submission verify the original is still in the configured mempool. A confirmed original leaves the saved proposal read-only with explicit discard; never erase the confirmed payment. Separate RPC checks and submission are not atomic.
 
 Mainnet payments have no rollout amount ceiling (ADR 0099). Positive amounts, Bitcoin supply bounds and the single-recipient rule remain enforced. The final-PSBT **100,000-sat fee limit** still applies, including acceleration. Policy errors explain the actual rejection in EN/FR/ES. Sparse estimates are capped, not extrapolated without bound.
 

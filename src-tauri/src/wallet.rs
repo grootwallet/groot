@@ -17,8 +17,8 @@ use bdk_wallet::{
         constants::genesis_block,
         hashes::{sha256, Hash as _, HashEngine},
         secp256k1::Secp256k1,
-        Address, AddressType, Amount, BlockHash, FeeRate, Network, OutPoint, Psbt, Transaction,
-        TxIn, Txid, Weight,
+        Address, AddressType, Amount, BlockHash, FeeRate, Network, OutPoint, Psbt, ScriptBuf,
+        Transaction, TxIn, Txid, Weight,
     },
     chain::{BlockId, ChainPosition, CheckPoint, ConfirmationBlockTime},
     descriptor::{policy::SatisfiableItem, Descriptor, DescriptorPublicKey},
@@ -5620,6 +5620,7 @@ fn proposal_dto_with_policy(
         fee_difference_vs_private,
     ) = row;
     let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
+    validate_rbf_original_intent(db, wallet, &proposal_id, &recipient, amount)?;
     validate_proposal_fee(&psbt, fee)?;
     let signing = proposal_signing_context_with_policy(db, policy, &proposal_id)?;
     let mut progress = signature_progress(&psbt, &signing.fingerprints, signing.required)
@@ -6062,12 +6063,17 @@ fn accepted_broadcast_result(
 fn reconcile_broadcast_proposals(wallet: &Wallet, db: &Connection) -> ApiResult<Vec<Txid>> {
     let mut statement = db
         .prepare(
-            "SELECT proposal_id, psbt FROM groot_proposals WHERE status IN ('collecting','ready')",
+            "SELECT proposal_id, psbt, recipient, amount FROM groot_proposals WHERE status IN ('collecting','ready')",
         )
         .map_err(internal)?;
     let mut rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u64>(3)?,
+            ))
         })
         .map_err(internal)?
         .peekable();
@@ -6080,10 +6086,13 @@ fn reconcile_broadcast_proposals(wallet: &Wallet, db: &Connection) -> ApiResult<
         .collect::<HashSet<_>>();
     let mut repaired = Vec::new();
     for row in rows {
-        let (id, encoded) = row.map_err(internal)?;
+        let (id, encoded, recipient, amount) = row.map_err(internal)?;
         let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
         let txid = psbt.unsigned_tx.compute_txid();
         if !canonical.contains(&txid) {
+            continue;
+        }
+        if validate_rbf_reconciliation_intent(db, wallet, &id, &recipient, amount).is_err() {
             continue;
         }
         db.execute("UPDATE groot_proposals SET status = 'broadcast', txid = ?1 WHERE proposal_id = ?2 AND status IN ('collecting','ready')", params![txid.to_string(), id]).map_err(internal)?;
@@ -6432,6 +6441,7 @@ fn validate_rbf_original_intent(
             "The stored replacement transaction reference is invalid.",
         )
     })?;
+    ensure_rbf_original_reviewed(db, wallet, txid)?;
     let original = wallet.get_tx(txid).ok_or_else(|| {
         api_error(
             "proposal_mismatch",
@@ -6456,6 +6466,121 @@ fn validate_rbf_original_intent(
         ));
     }
     Ok(())
+}
+
+fn validate_rbf_reconciliation_intent(
+    db: &Connection,
+    wallet: &Wallet,
+    proposal_id: &str,
+    recipient: &str,
+    amount: u64,
+) -> ApiResult<()> {
+    let original_txid = db
+        .query_row(
+            "SELECT original_txid FROM groot_accelerations WHERE proposal_id = ?1 AND method = 'rbf'",
+            params![proposal_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(internal)?;
+    let Some(original_txid) = original_txid else {
+        return Ok(());
+    };
+    let txid = Txid::from_str(&original_txid).map_err(|_| {
+        api_error(
+            "proposal_mismatch",
+            "The stored replacement transaction reference is invalid.",
+        )
+    })?;
+    let (expected_script, expected_amount) = ensure_rbf_original_reviewed(db, wallet, txid)?;
+    let recipient_script = Address::from_str(recipient)
+        .ok()
+        .and_then(|address| address.require_network(network()).ok())
+        .map(|address| address.script_pubkey())
+        .ok_or_else(|| {
+            api_error(
+                "proposal_mismatch",
+                "The replacement recipient could not be verified.",
+            )
+        })?;
+    if recipient_script != expected_script || amount != expected_amount {
+        return Err(api_error(
+            "proposal_mismatch",
+            "The replacement no longer matches the original recipient and payment amount.",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_rbf_original_reviewed(
+    db: &Connection,
+    wallet: &Wallet,
+    txid: Txid,
+) -> ApiResult<(ScriptBuf, u64)> {
+    let unavailable = || {
+        api_error(
+            "acceleration_unavailable",
+            "RBF is available only for a payment Groot reviewed and broadcast from this wallet.",
+        )
+    };
+    let mut current = txid;
+    let mut visited = HashSet::new();
+    let mut intent = None;
+    loop {
+        if !visited.insert(current) || visited.len() > 10_000 {
+            return Err(unavailable());
+        }
+        let mut statement = db
+            .prepare(
+                "SELECT recipient, amount, psbt, proposal_id FROM groot_proposals
+             WHERE status = 'broadcast' AND txid = ?1
+             LIMIT 2",
+            )
+            .map_err(internal)?;
+        let mut rows = statement
+            .query(params![current.to_string()])
+            .map_err(internal)?;
+        let row = rows.next().map_err(internal)?.ok_or_else(unavailable)?;
+        let recipient = row.get::<_, String>(0).map_err(internal)?;
+        let amount = row.get::<_, u64>(1).map_err(internal)?;
+        let encoded = row.get::<_, String>(2).map_err(internal)?;
+        let proposal_id = row.get::<_, String>(3).map_err(internal)?;
+        if rows.next().map_err(internal)?.is_some() {
+            return Err(unavailable());
+        }
+        let reviewed = decode_psbt(&encoded).map_err(|_| unavailable())?;
+        if reviewed.unsigned_tx.compute_txid() != current {
+            return Err(unavailable());
+        }
+        let recipient = Address::from_str(&recipient)
+            .ok()
+            .and_then(|address| address.require_network(network()).ok())
+            .ok_or_else(unavailable)?;
+        let current_intent = (recipient.script_pubkey(), amount);
+        if intent
+            .as_ref()
+            .is_some_and(|expected| expected != &current_intent)
+        {
+            return Err(unavailable());
+        }
+        intent = Some(current_intent);
+        let mut external = reviewed
+            .unsigned_tx
+            .output
+            .iter()
+            .filter(|output| !wallet.is_mine(output.script_pubkey.clone()));
+        let only_external = external.next().ok_or_else(unavailable)?;
+        if external.next().is_some()
+            || only_external.script_pubkey != recipient.script_pubkey()
+            || only_external.value.to_sat() != amount
+        {
+            return Err(unavailable());
+        }
+        match proposal_acceleration_origin(db, &proposal_id)? {
+            Some((AccelerationMethod::Rbf, original)) => current = original,
+            _ => return intent.ok_or_else(unavailable),
+        }
+    }
 }
 
 fn load_payment_proposal_dto(
@@ -6489,6 +6614,7 @@ fn load_payment_proposal_dto(
             )
         })?;
     let psbt = decode_psbt(&encoded).map_err(proposal_api_error)?;
+    validate_rbf_original_intent(db, wallet, &proposal_id, &recipient, amount)?;
     validate_proposal_fee(&psbt, fee)?;
     let (change, change_addresses) = proposal_change_details(wallet, &psbt, &recipient, amount)?;
     let (recipient_is_wallet_owned, recipient_derivation_paths) =
